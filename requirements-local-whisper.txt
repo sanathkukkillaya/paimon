@@ -1,0 +1,2 @@
+# Offline speech-to-text (STT_BACKEND=local). Pulls in CTranslate2 + ONNX runtime.
+faster-whisper>=1.0

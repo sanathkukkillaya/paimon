@@ -1,0 +1,25 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyw.*
+
+# Secrets & local config
+.env
+
+# Runtime data
+data/*.json
+data/*.log
+data/screenshots/*
+!data/screenshots/.gitkeep
+!data/.gitkeep
+
+# Multi-agent review artifacts
+.agent-reviews/
+
+# IDE / OS
+.vscode/
+.idea/
+*.egg-info/
+.DS_Store
