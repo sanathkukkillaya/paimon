@@ -87,8 +87,9 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 9 complete in code: `core.worker_adapter.PaimonWorkerAdapter` implements a minimal in-process Paimon worker boundary with ledger task creation/use, allowed-tool forwarding, task-linked approvals, status/events, cancel, and approval rejection handling.
 - Slice 10 complete in code: `core.managed_worker.build_managed_worker(...)` creates an opt-in managed local worker from explicit memory, ledger, approvals, realm, and tool-policy inputs.
 - Slice 11 complete in code: `core.local_api.LocalPaimonApi` provides a framework-free bearer-token request router for task submit/status/events and approval decisions around a supplied managed worker.
-- No HTTP server startup, subprocess Paimon worker, realm launcher, or PWA exists yet.
-- Validation after slice 11 passed on `celestia-dev`: 89 tests OK.
+- Slice 12 complete in code: `core.local_server` provides an opt-in loopback-only HTTP wrapper around `LocalPaimonApi`, with bind-host validation and socket-free dispatch tests.
+- No default HTTP server startup, subprocess Paimon worker, realm launcher, or PWA exists yet.
+- Validation after slice 12 passed on `celestia-dev`: 91 tests OK.
 
 ## Open Decisions
 

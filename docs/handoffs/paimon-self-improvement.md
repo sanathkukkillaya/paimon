@@ -15,7 +15,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/paimon-self-improvement-plan.md`
   - `docs/handoffs/paimon-self-improvement.md`
 - The project baseline and Celestia slices are now committed on `celestia-dev`; do not reset, clean, overwrite, or discard future local work.
-- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 89 tests OK after slice 11.
+- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 91 tests OK after slice 12.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -252,6 +252,23 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 12: Opt-In Loopback HTTP Wrapper
+
+Added a standard-library HTTP wrapper without default startup:
+
+- New `core.local_server.validate_loopback_bind(...)` rejects non-loopback bind hosts.
+- New `core.local_server.dispatch_http(...)` dispatches HTTP-shaped requests to `LocalPaimonApi` without opening a socket.
+- New `core.local_server.make_handler(...)` adapts the API to `BaseHTTPRequestHandler`.
+- New `core.local_server.create_local_server(...)` constructs a `ThreadingHTTPServer` only when explicitly called.
+- Tests avoid long-running sockets and validate the safe dispatch seam.
+
+Files changed for this slice:
+
+- `core/local_server.py`
+- `tests/test_local_server.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -267,30 +284,31 @@ Files changed for this slice:
 - The first Paimon worker adapter is intentionally in-process to prove the contract before adding subprocess lifecycle complexity.
 - Managed worker construction is explicit and opt-in; legacy entry points still use their existing defaults.
 - The first API slice is a token-auth router only; server startup and phone exposure remain separate gated decisions.
+- The HTTP wrapper is also opt-in; default Paimon entry points do not start a server.
 
 ## Risks and Gaps
 
-- Validation after slice 11 passed: 89 tests OK.
+- Validation after slice 12 passed: 91 tests OK.
 - Tray/chat UI has no proposal review controls yet.
 - Durable approval records, exact-call resume, task ledger, and approval task events exist.
 - A file-backed task/event ledger exists; no SQLite store yet.
 - A protocol-neutral worker adapter contract and minimal in-process Paimon adapter exist; no concrete Paimon subprocess worker exists yet.
 - Realm config validation exists; no realm launcher or pre-import env/skills override wiring exists yet.
-- An opt-in managed worker factory and token-auth local API router exist; no HTTP server startup, PWA, or phone transport exists yet.
+- An opt-in managed worker factory, token-auth local API router, and loopback HTTP wrapper exist; no default server startup, PWA, or phone transport exists yet.
 - Existing tray and wake-word paths still call `execute_turn` without a managed allowlist.
 - Risk tiers force approval only in managed runs with an approval store.
 - External products/protocols remain unverified.
 
 ## Next Exact Milestone for OpenCode
 
-Add the next safe local host runtime foundation:
+Add the next safe realm-launcher foundation:
 
-1. Add a loopback-only HTTP server wrapper around `LocalPaimonApi` using Python standard library request handling.
-2. Refuse non-loopback bind hosts unless future PWA/private-transport config explicitly allows it.
-3. Keep startup opt-in and out of default console/tray/wake paths.
-4. Add tests for route dispatch through the handler and bind-host validation without opening a long-running server in tests.
+1. Add a realm launcher/config builder that derives explicit memory, ledger, approvals, env, and skills paths for a realm.
+2. Validate realm config before constructing the managed worker or local API.
+3. Keep launcher construction opt-in and avoid mutating process environment in this slice.
+4. Add tests for personal and office path separation plus unsafe office config rejection.
 5. Run `python -m unittest discover -s tests -v`.
 
 ## OpenCode Continuation Prompt
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, minimal in-process Paimon worker adapter, opt-in managed worker factory, and token-auth local API router as validated existing work. Implement an opt-in loopback-only HTTP server wrapper next, with tests and handoff update.
+Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, minimal in-process Paimon worker adapter, opt-in managed worker factory, token-auth local API router, and opt-in loopback HTTP wrapper as validated existing work. Implement an opt-in realm launcher/config builder next, with tests and handoff update.
