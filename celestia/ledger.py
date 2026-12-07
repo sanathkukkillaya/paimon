@@ -74,13 +74,19 @@ class FileLedger:
         title: str,
         realm: str = "personal",
         client_key: str | None = None,
+        task_id: str | None = None,
     ) -> Task:
         title = str(title).strip()
         realm = str(realm).strip() or "personal"
+        task_id = str(task_id or "").strip() or None
         if not title:
             raise ValueError("task title cannot be empty")
 
         data = self._load()
+        if task_id:
+            for record in data["tasks"]:
+                if record.get("id") == task_id:
+                    return Task(**record)
         if client_key:
             for record in data["tasks"]:
                 if record.get("realm") == realm and record.get("client_key") == client_key:
@@ -88,7 +94,7 @@ class FileLedger:
 
         now = _now()
         task = Task(
-            id=uuid4().hex[:12],
+            id=task_id or uuid4().hex[:12],
             title=title,
             realm=realm,
             state=OPEN,

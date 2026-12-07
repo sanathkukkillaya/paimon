@@ -15,7 +15,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/paimon-self-improvement-plan.md`
   - `docs/handoffs/paimon-self-improvement.md`
 - The project baseline and Celestia slices are now committed on `celestia-dev`; do not reset, clean, overwrite, or discard future local work.
-- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 75 tests OK after slice 8.
+- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 80 tests OK after slice 9.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -196,6 +196,25 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 9: Minimal In-Process Paimon Worker Adapter
+
+Added the first concrete Paimon worker boundary while leaving existing entry points unchanged:
+
+- New `core.worker_adapter.PaimonWorkerAdapter` implements the Celestia worker contract from the Paimon side.
+- Worker requests create or reuse ledger tasks, then run `Orchestrator.execute_turn(...)` with allowed tools and task id.
+- Task-linked approval requests surface as `waiting_approval` worker results without executing approval-required tools.
+- Adapter exposes status, events, cancel, and approval-resume rejection handling.
+- `FileLedger.create_task(...)` can now accept a trusted explicit task id for managed worker requests.
+- No subprocess management, tray/wake routing, API, or PWA behavior was added in this slice.
+
+Files changed for this slice:
+
+- `celestia/ledger.py`
+- `core/worker_adapter.py`
+- `tests/test_paimon_worker_adapter.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -208,14 +227,15 @@ Files changed for this slice:
 - Safe local-only defaults are chosen where product/deployment choices are unresolved.
 - Worker adapter objects are protocol-neutral data first; concrete Paimon subprocess behavior stays outside Celestia core.
 - Realm validation is host-side and inert until a managed launcher supplies realm configs.
+- The first Paimon worker adapter is intentionally in-process to prove the contract before adding subprocess lifecycle complexity.
 
 ## Risks and Gaps
 
-- Validation after slice 8 passed: 75 tests OK.
+- Validation after slice 9 passed: 80 tests OK.
 - Tray/chat UI has no proposal review controls yet.
 - Durable approval records, exact-call resume, task ledger, and approval task events exist.
 - A file-backed task/event ledger exists; no SQLite store yet.
-- A protocol-neutral worker adapter contract exists; no concrete Paimon subprocess worker exists yet.
+- A protocol-neutral worker adapter contract and minimal in-process Paimon adapter exist; no concrete Paimon subprocess worker exists yet.
 - Realm config validation exists; no realm launcher or pre-import env/skills override wiring exists yet.
 - No Celestia API, PWA, or phone auth exists yet.
 - Existing tray and wake-word paths still call `execute_turn` without a managed allowlist.
@@ -224,14 +244,14 @@ Files changed for this slice:
 
 ## Next Exact Milestone for OpenCode
 
-Add the next safe local foundation for managed task execution:
+Add the next safe local foundation for managed host construction:
 
-1. Add a lightweight Paimon worker adapter module at the boundary, outside Celestia core imports.
-2. The adapter should accept a `WorkerRequest`, create/use a ledger task, run `Orchestrator.execute_turn` with allowed tools and task id, and return a `WorkerResult`.
-3. Keep it in-process for now; do not introduce subprocess management or change console/tray/wake behavior.
-4. Add tests with a fake LLM proving allowed-tools and task-linked approval behavior flow through the adapter.
+1. Add a factory/helper that builds a managed local Paimon worker from explicit paths: memory dir, ledger path, approvals path, allowed tools, and realm name.
+2. Keep it opt-in and separate from console/tray/wake defaults.
+3. Ensure approval store and ledger share the same task context.
+4. Add tests proving the factory wires memory, ledger, approvals, and allowed-tool policy without using global runtime state.
 5. Run `python -m unittest discover -s tests -v`.
 
 ## OpenCode Continuation Prompt
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, and realm config validation as validated existing work. Implement a minimal in-process Paimon worker adapter next, with tests and handoff update.
+Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, and minimal in-process Paimon worker adapter as validated existing work. Implement an opt-in managed worker factory next, with tests and handoff update.

@@ -84,8 +84,9 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 6 complete in code: approval records can carry task ids, and approval lifecycle actions append ledger events.
 - Slice 7 complete in code: `celestia.worker` defines the protocol-neutral worker adapter contract and plain request/result/event dataclasses.
 - Slice 8 complete in code: `celestia.realm` validates realm config, rejects unsafe office app launching, enforces separated env/data/skills paths across realms, and keeps non-PWA API binding loopback-only.
-- No Celestia API, concrete Paimon worker adapter, realm launcher, or PWA exists yet.
-- Validation after slice 8 passed on `celestia-dev`: 75 tests OK.
+- Slice 9 complete in code: `core.worker_adapter.PaimonWorkerAdapter` implements a minimal in-process Paimon worker boundary with ledger task creation/use, allowed-tool forwarding, task-linked approvals, status/events, cancel, and approval rejection handling.
+- No Celestia API, subprocess Paimon worker, realm launcher, or PWA exists yet.
+- Validation after slice 9 passed on `celestia-dev`: 80 tests OK.
 
 ## Open Decisions
 
