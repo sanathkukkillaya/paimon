@@ -1,0 +1,123 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from celestia.approvals import PENDING  # noqa: E402
+from core.local_api import LocalPaimonApi  # noqa: E402
+from core.managed_worker import build_managed_worker  # noqa: E402
+
+
+class FakeLLM:
+    def __init__(self, replies):
+        self.replies = list(replies)
+
+    def get_response(self, _messages):
+        return self.replies.pop(0)
+
+    def stream_response(self, messages):
+        yield self.get_response(messages)
+
+
+def tool_call(tool, **args):
+    return json.dumps({"action": "tool", "tool": tool, "args": args})
+
+
+def final(text):
+    return json.dumps({"action": "final", "answer": text})
+
+
+class LocalApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def build_api(self, *replies):
+        managed = build_managed_worker(
+            memory_dir=self.root / "memory",
+            ledger_path=self.root / "ledger.json",
+            approvals_path=self.root / "approvals.json",
+            llm=FakeLLM(replies),
+        )
+        return LocalPaimonApi(managed.worker, token="secret"), managed
+
+    def auth(self):
+        return {"Authorization": "Bearer secret"}
+
+    def test_requires_bearer_token(self):
+        api, _ = self.build_api(final("unused"))
+
+        response = api.handle("GET", "/tasks/task-1", headers={})
+
+        self.assertEqual(response.status, 401)
+
+    def test_submit_task_returns_worker_result(self):
+        api, managed = self.build_api(final("done"))
+
+        response = api.handle(
+            "POST",
+            "/tasks",
+            headers=self.auth(),
+            body=json.dumps({"task_id": "task-1", "prompt": "hello"}),
+        )
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.body["task"]["state"], "complete")
+        self.assertEqual(managed.ledger.get_task("task-1").state, "complete")
+
+    def test_status_and_events_routes(self):
+        api, _ = self.build_api(final("done"))
+        api.handle(
+            "POST",
+            "/tasks",
+            headers=self.auth(),
+            body=json.dumps({"task_id": "task-1", "prompt": "hello"}),
+        )
+
+        status = api.handle("GET", "/tasks/task-1", headers=self.auth())
+        events = api.handle("GET", "/tasks/task-1/events", headers=self.auth())
+
+        self.assertEqual(status.body["task"]["task_id"], "task-1")
+        self.assertTrue(events.body["events"])
+
+    def test_approval_decision_route_rejects_pending_call(self):
+        api, managed = self.build_api(tool_call("web_search", query="blocked"), final("waiting"))
+        api.handle(
+            "POST",
+            "/tasks",
+            headers=self.auth(),
+            body=json.dumps({"task_id": "task-1", "prompt": "search"}),
+        )
+        approval = managed.approval_store.list(status=PENDING)[0]
+
+        response = api.handle(
+            "POST",
+            f"/approvals/{approval.id}",
+            headers=self.auth(),
+            body=json.dumps({"task_id": "task-1", "approved": False}),
+        )
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.body["task"]["state"], "canceled")
+
+    def test_submit_validates_allowed_tools_shape(self):
+        api, _ = self.build_api(final("unused"))
+
+        response = api.handle(
+            "POST",
+            "/tasks",
+            headers=self.auth(),
+            body=json.dumps({"task_id": "task-1", "prompt": "hello", "allowed_tools": "web_search"}),
+        )
+
+        self.assertEqual(response.status, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

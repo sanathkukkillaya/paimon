@@ -15,7 +15,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/paimon-self-improvement-plan.md`
   - `docs/handoffs/paimon-self-improvement.md`
 - The project baseline and Celestia slices are now committed on `celestia-dev`; do not reset, clean, overwrite, or discard future local work.
-- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 84 tests OK after slice 10.
+- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 89 tests OK after slice 11.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -233,6 +233,25 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 11: Token-Auth Local API Router
+
+Added a framework-free local API foundation without starting any listener:
+
+- New `core.local_api.LocalPaimonApi` routes requests around a supplied managed worker.
+- All routes require `Authorization: Bearer <token>`.
+- `POST /tasks` submits a managed worker request.
+- `GET /tasks/{task_id}` returns worker status.
+- `GET /tasks/{task_id}/events` returns task events.
+- `POST /approvals/{approval_id}` resumes an approval decision through the host-side worker adapter.
+- No HTTP server startup, remote binding, PWA, TLS, or phone exposure was added.
+
+Files changed for this slice:
+
+- `core/local_api.py`
+- `tests/test_local_api.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -247,30 +266,31 @@ Files changed for this slice:
 - Realm validation is host-side and inert until a managed launcher supplies realm configs.
 - The first Paimon worker adapter is intentionally in-process to prove the contract before adding subprocess lifecycle complexity.
 - Managed worker construction is explicit and opt-in; legacy entry points still use their existing defaults.
+- The first API slice is a token-auth router only; server startup and phone exposure remain separate gated decisions.
 
 ## Risks and Gaps
 
-- Validation after slice 10 passed: 84 tests OK.
+- Validation after slice 11 passed: 89 tests OK.
 - Tray/chat UI has no proposal review controls yet.
 - Durable approval records, exact-call resume, task ledger, and approval task events exist.
 - A file-backed task/event ledger exists; no SQLite store yet.
 - A protocol-neutral worker adapter contract and minimal in-process Paimon adapter exist; no concrete Paimon subprocess worker exists yet.
 - Realm config validation exists; no realm launcher or pre-import env/skills override wiring exists yet.
-- An opt-in managed worker factory exists; no API, PWA, or phone auth exists yet.
+- An opt-in managed worker factory and token-auth local API router exist; no HTTP server startup, PWA, or phone transport exists yet.
 - Existing tray and wake-word paths still call `execute_turn` without a managed allowlist.
 - Risk tiers force approval only in managed runs with an approval store.
 - External products/protocols remain unverified.
 
 ## Next Exact Milestone for OpenCode
 
-Add the next safe local API foundation:
+Add the next safe local host runtime foundation:
 
-1. Add a small loopback-only API module around a supplied managed worker.
-2. Keep it framework-free if possible, using Python standard library request handling.
-3. Require a bearer token for task submission/status/event reads and approval decisions.
-4. Do not start a server from default Paimon entry points yet; provide construction helpers and tests only.
+1. Add a loopback-only HTTP server wrapper around `LocalPaimonApi` using Python standard library request handling.
+2. Refuse non-loopback bind hosts unless future PWA/private-transport config explicitly allows it.
+3. Keep startup opt-in and out of default console/tray/wake paths.
+4. Add tests for route dispatch through the handler and bind-host validation without opening a long-running server in tests.
 5. Run `python -m unittest discover -s tests -v`.
 
 ## OpenCode Continuation Prompt
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, minimal in-process Paimon worker adapter, and opt-in managed worker factory as validated existing work. Implement a loopback-only token-auth local API foundation next, with tests and handoff update.
+Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, minimal in-process Paimon worker adapter, opt-in managed worker factory, and token-auth local API router as validated existing work. Implement an opt-in loopback-only HTTP server wrapper next, with tests and handoff update.
