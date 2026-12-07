@@ -80,8 +80,9 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 2 complete in code: local `celestia.policy.ToolPolicy` scaffolding exists, and `Orchestrator` can enforce per-run tool allowlists in prompt exposure and dispatch.
 - Slice 3 complete in code: local `celestia.approvals.FileApprovalStore` can persist approval-required tool calls, and managed `Orchestrator` runs stop before executing those tools.
 - Slice 4 complete in code: `FileApprovalStore` has trusted host-only approve/reject/consume methods, and `Orchestrator.execute_approved_tool(...)` can execute an approved exact call once.
-- No Celestia task ledger, API, worker adapter, realm launcher, or PWA exists yet.
-- Validation after slice 4 passed on `celestia-dev`: 55 tests OK.
+- Slice 5 complete in code: `celestia.ledger.FileLedger` provides local tasks and append-only events.
+- No Celestia API, worker adapter, realm launcher, or PWA exists yet.
+- Validation after slice 5 passed on `celestia-dev`: 61 tests OK.
 
 ## Open Decisions
 

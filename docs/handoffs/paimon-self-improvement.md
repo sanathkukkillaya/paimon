@@ -16,7 +16,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/handoffs/paimon-self-improvement.md`
 - Current `git status --short` still shows `README.md` modified and most project files untracked. Do not reset, clean, overwrite, or discard existing work.
 - `README.md` was already modified before this work and was not edited here.
-- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 55 tests OK after slice 4.
+- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 61 tests OK after slice 5.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -116,6 +116,26 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 5: Minimal Task/Event Ledger
+
+Added a Celestia-local task/event ledger:
+
+- New `celestia.ledger.FileLedger` stores tasks and append-only events as JSON.
+- Tasks include id, title, realm, state, timestamps, and optional client idempotency key.
+- Events include id, task id, type, payload, timestamp, and per-task sequence.
+- Creating a task records an initial `task.created` event.
+- State changes record `task.state_changed` events.
+- Client keys are idempotent per realm.
+- Tests cover task creation, idempotency, append order, state updates, unknown task rejection, and realm filtering.
+
+Files changed for this slice:
+
+- `celestia/__init__.py`
+- `celestia/ledger.py`
+- `tests/test_ledger.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -129,10 +149,10 @@ Files changed for this slice:
 
 ## Risks and Gaps
 
-- Validation after slice 4 passed: 55 tests OK.
+- Validation after slice 5 passed: 61 tests OK.
 - Tray/chat UI has no proposal review controls yet.
-- Durable approval records and exact-call resume exist, but there is no task/event ledger yet.
-- No SQLite task/event/approval store exists yet.
+- Durable approval records and exact-call resume exist, but approval records are not yet tied to task ids.
+- A file-backed task/event ledger exists; no SQLite store yet.
 - No Celestia API, worker adapter, realm launcher, PWA, or phone auth exists yet.
 - Existing tray and wake-word paths still call `execute_turn` without a managed allowlist.
 - Risk tiers force approval only in managed runs with an approval store.
@@ -140,14 +160,14 @@ Files changed for this slice:
 
 ## Next Exact Milestone for OpenCode
 
-Implement the smallest task/event ledger skeleton without building the full platform:
+Wire approvals to task ids without building the full platform:
 
-1. Add a minimal `celestia.ledger` module with local tasks and append-only events.
-2. Keep it independent of Paimon registries and APIs.
-3. Add tests for creating a task, appending events, reading task state, and preserving append order.
-4. Run `python -m unittest discover -s tests -v`.
-5. Only after that, wire approvals to task ids.
+1. Add optional `task_id` to approval records.
+2. When a managed tool call creates a pending approval and task context is supplied, store `task_id`.
+3. Append task events for approval requested, approved/rejected, and executed.
+4. Keep approval actions out of `tools.REGISTRY`.
+5. Run `python -m unittest discover -s tests -v`.
 
 ## OpenCode Continuation Prompt
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, and trusted exact-call resume slices as validated existing work. Implement only the smallest Celestia ledger skeleton: local tasks plus append-only events, independent of Paimon registries. Run the offline tests, then update this handoff before ending.
+Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, and file-backed ledger slices as validated existing work. Implement only approval-to-task wiring: optional approval `task_id`, ledger events for approval lifecycle, tests, and handoff update.
