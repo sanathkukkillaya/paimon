@@ -15,7 +15,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/paimon-self-improvement-plan.md`
   - `docs/handoffs/paimon-self-improvement.md`
 - The project baseline and Celestia slices are now committed on `celestia-dev`; do not reset, clean, overwrite, or discard future local work.
-- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 91 tests OK after slice 12.
+- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 95 tests OK after slice 13.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -269,6 +269,23 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 13: Opt-In Realm Host Config Builder
+
+Added explicit realm host construction helpers:
+
+- New `core.realm_launcher.build_realm_host_config(...)` derives `.env.<realm>`, data, skills, ledger, and approvals paths for a realm.
+- New `validate_realm_hosts(...)` checks realm path separation across host configs.
+- New `build_managed_realm_worker(...)` constructs a managed worker from the realm host config.
+- New `build_local_realm_api(...)` constructs a token-auth local API from the realm host config.
+- The slice does not mutate process environment, load per-realm env files, start servers, or alter default entry points.
+
+Files changed for this slice:
+
+- `core/realm_launcher.py`
+- `tests/test_realm_launcher.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -285,15 +302,16 @@ Files changed for this slice:
 - Managed worker construction is explicit and opt-in; legacy entry points still use their existing defaults.
 - The first API slice is a token-auth router only; server startup and phone exposure remain separate gated decisions.
 - The HTTP wrapper is also opt-in; default Paimon entry points do not start a server.
+- Realm host construction derives paths but does not mutate process environment; pre-import env/skills overrides remain a later launcher/subprocess concern.
 
 ## Risks and Gaps
 
-- Validation after slice 12 passed: 91 tests OK.
+- Validation after slice 13 passed: 95 tests OK.
 - Tray/chat UI has no proposal review controls yet.
 - Durable approval records, exact-call resume, task ledger, and approval task events exist.
 - A file-backed task/event ledger exists; no SQLite store yet.
 - A protocol-neutral worker adapter contract and minimal in-process Paimon adapter exist; no concrete Paimon subprocess worker exists yet.
-- Realm config validation exists; no realm launcher or pre-import env/skills override wiring exists yet.
+- Realm config validation and path-building host config exist; no subprocess launcher or pre-import env/skills override wiring exists yet.
 - An opt-in managed worker factory, token-auth local API router, and loopback HTTP wrapper exist; no default server startup, PWA, or phone transport exists yet.
 - Existing tray and wake-word paths still call `execute_turn` without a managed allowlist.
 - Risk tiers force approval only in managed runs with an approval store.
@@ -301,14 +319,14 @@ Files changed for this slice:
 
 ## Next Exact Milestone for OpenCode
 
-Add the next safe realm-launcher foundation:
+Add the next safe subprocess-launcher foundation:
 
-1. Add a realm launcher/config builder that derives explicit memory, ledger, approvals, env, and skills paths for a realm.
-2. Validate realm config before constructing the managed worker or local API.
-3. Keep launcher construction opt-in and avoid mutating process environment in this slice.
-4. Add tests for personal and office path separation plus unsafe office config rejection.
+1. Add an opt-in subprocess launcher plan or module that can prepare per-realm environment variables before importing Paimon runtime modules.
+2. Keep it dry-run/testable first; do not make default console/tray/wake paths use it yet.
+3. Ensure skills directory, data directory, and env file choices remain per-realm.
+4. Add tests around generated environment, command arguments, and unsafe config rejection without starting a long-running worker.
 5. Run `python -m unittest discover -s tests -v`.
 
 ## OpenCode Continuation Prompt
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, minimal in-process Paimon worker adapter, opt-in managed worker factory, token-auth local API router, and opt-in loopback HTTP wrapper as validated existing work. Implement an opt-in realm launcher/config builder next, with tests and handoff update.
+Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, minimal in-process Paimon worker adapter, opt-in managed worker factory, token-auth local API router, opt-in loopback HTTP wrapper, and opt-in realm host config builder as validated existing work. Implement a dry-run subprocess launcher foundation next, with tests and handoff update.

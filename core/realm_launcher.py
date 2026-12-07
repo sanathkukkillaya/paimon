@@ -1,0 +1,91 @@
+"""Opt-in realm host configuration helpers.
+
+This module derives explicit per-realm paths and can construct managed local
+workers/APIs without mutating process environment or starting servers.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+from celestia.realm import RealmConfig, validate_realm_config, validate_realm_configs
+from core.local_api import LocalPaimonApi
+from core.managed_worker import ManagedPaimonWorker, build_managed_worker
+
+
+@dataclass(frozen=True)
+class RealmHostConfig:
+    root: Path
+    realm: RealmConfig
+    memory_dir: Path
+    ledger_path: Path
+    approvals_path: Path
+    api_token: str
+    api_bind_host: str = "127.0.0.1"
+    api_port: int = 0
+    allowed_tools: tuple[str, ...] | None = None
+
+
+def build_realm_host_config(
+    *,
+    root: str | Path,
+    realm_name: str,
+    api_token: str,
+    allowed_tools: Iterable[str] | None = None,
+    allowed_apps_unrestricted: bool = False,
+    api_bind_host: str = "127.0.0.1",
+    api_port: int = 0,
+) -> RealmHostConfig:
+    root = Path(root)
+    name = str(realm_name).strip().lower()
+    data_dir = root / "data" / "realms" / name
+    skills_dir = root / "skills" / "realms" / name
+    realm = RealmConfig(
+        name=name,
+        env_file=root / f".env.{name}",
+        data_dir=data_dir,
+        skills_dir=skills_dir,
+        allowed_apps_unrestricted=allowed_apps_unrestricted,
+        api_bind_host=api_bind_host,
+    )
+    validate_realm_config(realm)
+    token = str(api_token or "").strip()
+    if not token:
+        raise ValueError("api token cannot be empty")
+    allowed = None if allowed_tools is None else tuple(str(tool) for tool in allowed_tools)
+    return RealmHostConfig(
+        root=root,
+        realm=realm,
+        memory_dir=data_dir / "memory",
+        ledger_path=data_dir / "celestia-ledger.json",
+        approvals_path=data_dir / "approvals.json",
+        api_token=token,
+        api_bind_host=api_bind_host,
+        api_port=int(api_port),
+        allowed_tools=allowed,
+    )
+
+
+def validate_realm_hosts(configs: Iterable[RealmHostConfig]) -> list[RealmHostConfig]:
+    hosts = list(configs)
+    validate_realm_configs([host.realm for host in hosts])
+    return hosts
+
+
+def build_managed_realm_worker(config: RealmHostConfig, llm=None) -> ManagedPaimonWorker:
+    validate_realm_host = validate_realm_hosts([config])[0]
+    return build_managed_worker(
+        memory_dir=validate_realm_host.memory_dir,
+        ledger_path=validate_realm_host.ledger_path,
+        approvals_path=validate_realm_host.approvals_path,
+        realm=validate_realm_host.realm.name,
+        allowed_tools=validate_realm_host.allowed_tools,
+        llm=llm,
+        realm_config=validate_realm_host.realm,
+    )
+
+
+def build_local_realm_api(config: RealmHostConfig, llm=None) -> LocalPaimonApi:
+    managed = build_managed_realm_worker(config, llm=llm)
+    return LocalPaimonApi(managed.worker, token=config.api_token)
