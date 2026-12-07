@@ -18,6 +18,7 @@ import json
 from typing import Callable, Iterable
 
 from celestia.approvals import FileApprovalStore
+from celestia.ledger import FileLedger
 from celestia.policy import RiskTier, ToolPolicy
 from tools import REGISTRY
 
@@ -120,6 +121,7 @@ class Orchestrator:
         tool_policy: ToolPolicy | None = None,
         allowed_tools: Iterable[str] | None = None,
         approval_store: FileApprovalStore | None = None,
+        ledger: FileLedger | None = None,
     ):
         # Claude-lineage compat: Orchestrator(memory) passes a Memory as first arg.
         if llm is not None and memory is None and isinstance(llm, Memory):
@@ -128,6 +130,7 @@ class Orchestrator:
         self.memory = memory if memory is not None else Memory()
         self.tool_policy = tool_policy or ToolPolicy(allowed_tools)
         self.approval_store = approval_store
+        self.ledger = ledger
         # Phase 8: discover drop-in skills under skills/.
         try:
             skills.load_skills()
@@ -171,6 +174,7 @@ class Orchestrator:
         args,
         confirm: Confirm | None,
         allowed_tools: Iterable[str] | None = None,
+        task_id: str | None = None,
     ) -> str:
         tool = REGISTRY.get(str(name))
         if tool is None:
@@ -186,6 +190,7 @@ class Orchestrator:
                 args,
                 decision.risk,
                 summary=f"run {name}({args})",
+                task_id=task_id,
             )
             return (
                 f"WAITING_APPROVAL [{request.id}]: {request.summary}. "
@@ -302,6 +307,7 @@ class Orchestrator:
         status_callback: StatusCallback | None,
         stream_callback: StreamCallback | None,
         allowed_tools: Iterable[str] | None = None,
+        task_id: str | None = None,
     ) -> str:
         retried = False
 
@@ -340,7 +346,7 @@ class Orchestrator:
                 args = _tool_args(data)
                 if status_callback:
                     status_callback(self._format_tool_status(name, args))
-                result = self._run_tool(name, args, confirm, allowed_tools=allowed_tools)
+                result = self._run_tool(name, args, confirm, allowed_tools=allowed_tools, task_id=task_id)
                 if on_tool:
                     on_tool(name, args, result)
                 working += [
@@ -365,6 +371,7 @@ class Orchestrator:
         status_callback: StatusCallback | None = None,
         stream_callback: StreamCallback | None = None,
         allowed_tools: Iterable[str] | None = None,
+        task_id: str | None = None,
     ) -> str:
         """One conversation turn using persistent memory (Phase 7)."""
         if self.memory:
@@ -380,6 +387,7 @@ class Orchestrator:
                 status_callback,
                 stream_callback,
                 allowed_tools=allowed_tools,
+                task_id=task_id,
             )
             or "(no response)"
         )
@@ -394,6 +402,7 @@ class Orchestrator:
         stream_callback: StreamCallback | None = None,
         confirm: Confirm | None = None,
         allowed_tools: Iterable[str] | None = None,
+        task_id: str | None = None,
     ) -> str:
         """Stateless turn on a caller-managed history (Antigravity-compatible).
 
@@ -418,6 +427,7 @@ class Orchestrator:
             status_callback,
             stream_callback,
             allowed_tools=allowed_tools,
+            task_id=task_id,
         )
 
     # Claude-repo compatibility: `handle` was Codex's entry; keep alias.
@@ -426,9 +436,10 @@ class Orchestrator:
         user_input: str,
         history: list[dict] | None = None,
         allowed_tools: Iterable[str] | None = None,
+        task_id: str | None = None,
     ) -> str:
         working = [{"role": "system", "content": self._system_prompt(allowed_tools=allowed_tools)}]
         if history:
             working.extend(history)
         working.append({"role": "user", "content": user_input})
-        return self._run_turn(working, None, None, None, None, allowed_tools=allowed_tools)
+        return self._run_turn(working, None, None, None, None, allowed_tools=allowed_tools, task_id=task_id)

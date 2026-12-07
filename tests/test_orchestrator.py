@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from celestia.approvals import APPROVED, EXECUTED, PENDING, REJECTED, FileApprovalStore  # noqa: E402
+from celestia.ledger import WAITING_APPROVAL, FileLedger  # noqa: E402
 from celestia.policy import RiskTier  # noqa: E402
 from core.memory import Memory  # noqa: E402
 from core.orchestrator import Orchestrator, extract_json  # noqa: E402
@@ -57,6 +58,12 @@ class OrchestratorTests(unittest.TestCase):
         fake = FakeLLM(replies)
         store = FileApprovalStore(Path(self.tmp.name) / "approvals.json")
         return Orchestrator(fake, self.memory, approval_store=store), fake, store
+
+    def make_managed_with_ledger(self, *replies):
+        fake = FakeLLM(replies)
+        ledger = FileLedger(Path(self.tmp.name) / "ledger.json")
+        store = FileApprovalStore(Path(self.tmp.name) / "approvals.json", ledger=ledger)
+        return Orchestrator(fake, self.memory, approval_store=store, ledger=ledger), fake, store, ledger
 
     def test_direct_answer(self):
         orch, _ = self.make(final("Hello."))
@@ -127,6 +134,51 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(pending[0].args, {"query": "blocked"})
         self.assertIn("WAITING_APPROVAL", fake.calls[1][-1]["content"])
         self.assertIn("The tool was not executed", fake.calls[1][-1]["content"])
+
+    def test_approval_request_can_attach_to_task(self):
+        orch, _, store, ledger = self.make_managed_with_ledger(tool_call("web_search", query="blocked"), final("Waiting."))
+        task = ledger.create_task("Search", realm="personal")
+
+        self.assertEqual(orch.respond("search", task_id=task.id), "Waiting.")
+        pending = store.list(status=PENDING)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0].task_id, task.id)
+        self.assertEqual(ledger.get_task(task.id).state, WAITING_APPROVAL)
+
+        events = ledger.list_events(task.id)
+        self.assertIn("approval.requested", [event.type for event in events])
+        self.assertIn("task.state_changed", [event.type for event in events])
+
+    def test_approval_decisions_record_task_events(self):
+        _, _, store, ledger = self.make_managed_with_ledger()
+        task = ledger.create_task("Approval lifecycle")
+        request = store.create_pending("web_search", {"query": "yes"}, orch_risk(), "yes", task_id=task.id)
+
+        ok, msg = store.approve(request.id)
+        self.assertTrue(ok, msg)
+        self.assertIn("approval.approved", [event.type for event in ledger.list_events(task.id)])
+
+    def test_approval_execution_records_task_event(self):
+        orch, _, store, ledger = self.make_managed_with_ledger()
+        task = ledger.create_task("Execute approval")
+        request = store.create_pending("current_time", {}, orch_risk(), "approved", task_id=task.id)
+        ok, msg = store.approve(request.id)
+        self.assertTrue(ok, msg)
+
+        orch.execute_approved_tool(request.id)
+
+        self.assertIn("approval.executed", [event.type for event in ledger.list_events(task.id)])
+        self.assertEqual(store.get(request.id).status, EXECUTED)
+
+    def test_approval_reject_records_task_event(self):
+        _, _, store, ledger = self.make_managed_with_ledger()
+        task = ledger.create_task("Reject approval")
+        request = store.create_pending("web_search", {"query": "no"}, orch_risk(), "no", task_id=task.id)
+
+        ok, msg = store.reject(request.id)
+        self.assertTrue(ok, msg)
+
+        self.assertIn("approval.rejected", [event.type for event in ledger.list_events(task.id)])
 
     def test_duplicate_pending_approval_is_reused(self):
         orch, _, store = self.make_managed(tool_call("web_search", query="same"), tool_call("web_search", query="same"))

@@ -16,7 +16,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/handoffs/paimon-self-improvement.md`
 - Current `git status --short` still shows `README.md` modified and most project files untracked. Do not reset, clean, overwrite, or discard existing work.
 - `README.md` was already modified before this work and was not edited here.
-- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 61 tests OK after slice 5.
+- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 65 tests OK after slice 6.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -136,6 +136,30 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 6: Approval Records Linked to Task Events
+
+Approval records can now be attached to ledger tasks:
+
+- `ApprovalRequest` has optional `task_id`.
+- `FileApprovalStore.create_pending(..., task_id=...)` stores task context.
+- If a ledger is attached, approval requests validate task existence.
+- Approval lifecycle events are appended to the task ledger:
+  - `approval.requested`
+  - `approval.approved`
+  - `approval.rejected`
+  - `approval.executed`
+- Approval requests move the task to `waiting_approval` with a state-change event.
+- Managed `Orchestrator.respond(...)`, `execute_turn(...)`, and `handle(...)` accept `task_id`.
+- Tests cover task-linked approval request, approval/rejection events, and execution events.
+
+Files changed for this slice:
+
+- `celestia/approvals.py`
+- `core/orchestrator.py`
+- `tests/test_orchestrator.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -149,9 +173,9 @@ Files changed for this slice:
 
 ## Risks and Gaps
 
-- Validation after slice 5 passed: 61 tests OK.
+- Validation after slice 6 passed: 65 tests OK.
 - Tray/chat UI has no proposal review controls yet.
-- Durable approval records and exact-call resume exist, but approval records are not yet tied to task ids.
+- Durable approval records, exact-call resume, task ledger, and approval task events exist.
 - A file-backed task/event ledger exists; no SQLite store yet.
 - No Celestia API, worker adapter, realm launcher, PWA, or phone auth exists yet.
 - Existing tray and wake-word paths still call `execute_turn` without a managed allowlist.
@@ -160,14 +184,14 @@ Files changed for this slice:
 
 ## Next Exact Milestone for OpenCode
 
-Wire approvals to task ids without building the full platform:
+Define the worker adapter boundary without building the full platform:
 
-1. Add optional `task_id` to approval records.
-2. When a managed tool call creates a pending approval and task context is supplied, store `task_id`.
-3. Append task events for approval requested, approved/rejected, and executed.
-4. Keep approval actions out of `tools.REGISTRY`.
+1. Add `celestia.worker` with protocol/base dataclasses for capabilities, submit result, events/status, cancel, and approval resume inputs.
+2. Keep the module independent of Paimon registries and runtime.
+3. Add a lightweight Paimon adapter skeleton only if it does not change current entry-point behavior.
+4. Add tests for contract objects and a fake worker implementation.
 5. Run `python -m unittest discover -s tests -v`.
 
 ## OpenCode Continuation Prompt
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, and file-backed ledger slices as validated existing work. Implement only approval-to-task wiring: optional approval `task_id`, ledger events for approval lifecycle, tests, and handoff update.
+Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, and task-linked approvals as validated existing work. Implement only the worker adapter contract skeleton next, with tests and handoff update.

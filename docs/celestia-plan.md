@@ -81,8 +81,9 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 3 complete in code: local `celestia.approvals.FileApprovalStore` can persist approval-required tool calls, and managed `Orchestrator` runs stop before executing those tools.
 - Slice 4 complete in code: `FileApprovalStore` has trusted host-only approve/reject/consume methods, and `Orchestrator.execute_approved_tool(...)` can execute an approved exact call once.
 - Slice 5 complete in code: `celestia.ledger.FileLedger` provides local tasks and append-only events.
+- Slice 6 complete in code: approval records can carry task ids, and approval lifecycle actions append ledger events.
 - No Celestia API, worker adapter, realm launcher, or PWA exists yet.
-- Validation after slice 5 passed on `celestia-dev`: 61 tests OK.
+- Validation after slice 6 passed on `celestia-dev`: 65 tests OK.
 
 ## Open Decisions
 
