@@ -7,6 +7,7 @@ process-global registries; Paimon may depend on Celestia policy primitives.
 from .approvals import APPROVED, EXECUTED, PENDING, REJECTED, ApprovalRequest, FileApprovalStore
 from .ledger import CANCELED, COMPLETE, NEEDS_ATTENTION, OPEN, WAITING_APPROVAL, Event, FileLedger, Task
 from .policy import RiskTier, ToolDecision, ToolPolicy
+from .realm import OFFICE, PERSONAL, RealmConfig, RealmValidationError, validate_realm_config, validate_realm_configs
 from .worker import (
     FAILED,
     RUNNING,
@@ -29,7 +30,9 @@ __all__ = [
     "FAILED",
     "NEEDS_ATTENTION",
     "OPEN",
+    "OFFICE",
     "PENDING",
+    "PERSONAL",
     "REJECTED",
     "Task",
     "WAITING_APPROVAL",
@@ -38,6 +41,8 @@ __all__ = [
     "ApprovalRequest",
     "ApprovalResume",
     "FileApprovalStore",
+    "RealmConfig",
+    "RealmValidationError",
     "RiskTier",
     "ToolDecision",
     "WorkerAdapter",
@@ -46,4 +51,6 @@ __all__ = [
     "WorkerRequest",
     "WorkerResult",
     "ToolPolicy",
+    "validate_realm_config",
+    "validate_realm_configs",
 ]

@@ -83,8 +83,9 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 5 complete in code: `celestia.ledger.FileLedger` provides local tasks and append-only events.
 - Slice 6 complete in code: approval records can carry task ids, and approval lifecycle actions append ledger events.
 - Slice 7 complete in code: `celestia.worker` defines the protocol-neutral worker adapter contract and plain request/result/event dataclasses.
+- Slice 8 complete in code: `celestia.realm` validates realm config, rejects unsafe office app launching, enforces separated env/data/skills paths across realms, and keeps non-PWA API binding loopback-only.
 - No Celestia API, concrete Paimon worker adapter, realm launcher, or PWA exists yet.
-- Validation after slice 7 passed on `celestia-dev`: 69 tests OK.
+- Validation after slice 8 passed on `celestia-dev`: 75 tests OK.
 
 ## Open Decisions
 

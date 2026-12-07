@@ -15,7 +15,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/paimon-self-improvement-plan.md`
   - `docs/handoffs/paimon-self-improvement.md`
 - The project baseline and Celestia slices are now committed on `celestia-dev`; do not reset, clean, overwrite, or discard future local work.
-- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 69 tests OK after slice 7.
+- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 75 tests OK after slice 8.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -177,6 +177,25 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 8: Realm Configuration Validation Foundation
+
+Added host-side realm safety validation without changing Paimon's runtime entry points:
+
+- New `celestia.realm` module defines plain `RealmConfig` data and `RealmValidationError`.
+- Personal defaults validate as local-only safe.
+- Office realm rejects unrestricted app launching.
+- Realm sets must use separate env files, data directories, and skills directories.
+- Non-PWA APIs must bind to loopback.
+- PWA mode requires token auth and private transport/TLS readiness.
+
+Files changed for this slice:
+
+- `celestia/__init__.py`
+- `celestia/realm.py`
+- `tests/test_realm.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -188,29 +207,31 @@ Files changed for this slice:
 - Proposed skill changes remain inert and out of the active loader directory.
 - Safe local-only defaults are chosen where product/deployment choices are unresolved.
 - Worker adapter objects are protocol-neutral data first; concrete Paimon subprocess behavior stays outside Celestia core.
+- Realm validation is host-side and inert until a managed launcher supplies realm configs.
 
 ## Risks and Gaps
 
-- Validation after slice 7 passed: 69 tests OK.
+- Validation after slice 8 passed: 75 tests OK.
 - Tray/chat UI has no proposal review controls yet.
 - Durable approval records, exact-call resume, task ledger, and approval task events exist.
 - A file-backed task/event ledger exists; no SQLite store yet.
 - A protocol-neutral worker adapter contract exists; no concrete Paimon subprocess worker exists yet.
-- No Celestia API, realm launcher, PWA, or phone auth exists yet.
+- Realm config validation exists; no realm launcher or pre-import env/skills override wiring exists yet.
+- No Celestia API, PWA, or phone auth exists yet.
 - Existing tray and wake-word paths still call `execute_turn` without a managed allowlist.
 - Risk tiers force approval only in managed runs with an approval store.
 - External products/protocols remain unverified.
 
 ## Next Exact Milestone for OpenCode
 
-Add the next safe local foundation for realm isolation:
+Add the next safe local foundation for managed task execution:
 
-1. Add `celestia.realm` with plain realm configuration and validation helpers.
-2. Fail closed for unsafe combinations such as an office realm using unrestricted app launching.
-3. Keep defaults local-only and avoid changing console/tray/wake runtime behavior.
-4. Add tests for safe personal defaults, safe office restrictions, env-file/skills-dir separation, and unsafe config rejection.
+1. Add a lightweight Paimon worker adapter module at the boundary, outside Celestia core imports.
+2. The adapter should accept a `WorkerRequest`, create/use a ledger task, run `Orchestrator.execute_turn` with allowed tools and task id, and return a `WorkerResult`.
+3. Keep it in-process for now; do not introduce subprocess management or change console/tray/wake behavior.
+4. Add tests with a fake LLM proving allowed-tools and task-linked approval behavior flow through the adapter.
 5. Run `python -m unittest discover -s tests -v`.
 
 ## OpenCode Continuation Prompt
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, and worker adapter contract as validated existing work. Implement the realm configuration validation foundation next, with tests and handoff update.
+Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, and realm config validation as validated existing work. Implement a minimal in-process Paimon worker adapter next, with tests and handoff update.
