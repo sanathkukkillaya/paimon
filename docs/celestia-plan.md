@@ -85,8 +85,9 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 7 complete in code: `celestia.worker` defines the protocol-neutral worker adapter contract and plain request/result/event dataclasses.
 - Slice 8 complete in code: `celestia.realm` validates realm config, rejects unsafe office app launching, enforces separated env/data/skills paths across realms, and keeps non-PWA API binding loopback-only.
 - Slice 9 complete in code: `core.worker_adapter.PaimonWorkerAdapter` implements a minimal in-process Paimon worker boundary with ledger task creation/use, allowed-tool forwarding, task-linked approvals, status/events, cancel, and approval rejection handling.
+- Slice 10 complete in code: `core.managed_worker.build_managed_worker(...)` creates an opt-in managed local worker from explicit memory, ledger, approvals, realm, and tool-policy inputs.
 - No Celestia API, subprocess Paimon worker, realm launcher, or PWA exists yet.
-- Validation after slice 9 passed on `celestia-dev`: 80 tests OK.
+- Validation after slice 10 passed on `celestia-dev`: 84 tests OK.
 
 ## Open Decisions
 
