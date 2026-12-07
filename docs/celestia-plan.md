@@ -48,7 +48,7 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 
 ### Stage 3: Celestia Ledger and Worker Adapter
 
-- Add local SQLite tables for tasks, append-only events, and approvals.
+- Add local durable storage for tasks, append-only events, and approvals; JSON-backed storage is the current foundation, with SQLite still planned before higher-concurrency use.
 - Introduce a protocol-neutral worker adapter contract: capabilities, submit, status/events, cancel, approval suspend/resume, artifacts/result, idempotency key, lease/heartbeat, and timeout.
 - Run Paimon as a worker subprocess through the adapter for managed tasks.
 - Keep Celestia core independent of Paimon imports; put Paimon-specific adapter code at the boundary.
@@ -82,8 +82,9 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 4 complete in code: `FileApprovalStore` has trusted host-only approve/reject/consume methods, and `Orchestrator.execute_approved_tool(...)` can execute an approved exact call once.
 - Slice 5 complete in code: `celestia.ledger.FileLedger` provides local tasks and append-only events.
 - Slice 6 complete in code: approval records can carry task ids, and approval lifecycle actions append ledger events.
-- No Celestia API, worker adapter, realm launcher, or PWA exists yet.
-- Validation after slice 6 passed on `celestia-dev`: 65 tests OK.
+- Slice 7 complete in code: `celestia.worker` defines the protocol-neutral worker adapter contract and plain request/result/event dataclasses.
+- No Celestia API, concrete Paimon worker adapter, realm launcher, or PWA exists yet.
+- Validation after slice 7 passed on `celestia-dev`: 69 tests OK.
 
 ## Open Decisions
 
