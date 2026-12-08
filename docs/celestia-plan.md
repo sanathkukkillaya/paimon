@@ -90,8 +90,9 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 12 complete in code: `core.local_server` provides an opt-in loopback-only HTTP wrapper around `LocalPaimonApi`, with bind-host validation and socket-free dispatch tests.
 - Slice 13 complete in code: `core.realm_launcher` derives per-realm env/data/skills/ledger/approval paths and constructs managed realm workers/APIs without mutating process environment.
 - Slice 14 complete in code: console/orchestrator progress visibility now reports thinking, tool-specific work, tool completion/summarization, and console heartbeat messages during silent waits.
+- Slice 15 complete in code: console turns now run in an interruptible worker/main-thread wait pattern, and daily briefing requests use a direct deterministic briefing path instead of waiting for the model to choose the tool.
 - No default HTTP server startup, subprocess Paimon worker, process env override launcher, or PWA exists yet.
-- Validation after slice 14 passed on `celestia-dev`: 97 tests OK.
+- Validation after slice 15 passed on `celestia-dev`: 99 tests OK.
 
 ## Open Decisions
 

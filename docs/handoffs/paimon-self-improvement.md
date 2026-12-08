@@ -15,7 +15,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/paimon-self-improvement-plan.md`
   - `docs/handoffs/paimon-self-improvement.md`
 - The project baseline and Celestia slices are now committed on `celestia-dev`; do not reset, clean, overwrite, or discard future local work.
-- Validation on `celestia-dev`: `.\venv\Scripts\python.exe -m unittest discover -s tests -v` ran 97 tests OK after slice 14.
+- Validation on `celestia-dev`: `.\venv\Scripts\python.exe -m unittest discover -s tests -v` ran 99 tests OK after slice 15.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -305,6 +305,24 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 15: Interruptible Console Turns and Direct Briefing
+
+Fixed the remaining daily-briefing blind-box failure:
+
+- Console chat turns now run the model/orchestrator call in a daemon worker thread.
+- The main console thread owns heartbeat and can respond to `Ctrl+C` while a backend call is still blocked.
+- `Ctrl+C` now stops waiting for that turn instead of waiting for the backend call to return.
+- Added `/briefing`, `/daily`, and `/daily_briefing` console commands.
+- Natural requests such as "Give me my daily briefing" now run the briefing tool directly instead of waiting for the model to decide to call it.
+- Added tests for direct daily-briefing request detection.
+
+Files changed for this slice:
+
+- `paimon.py`
+- `tests/test_console_ux.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -323,12 +341,14 @@ Files changed for this slice:
 - The HTTP wrapper is also opt-in; default Paimon entry points do not start a server.
 - Realm host construction derives paths but does not mutate process environment; pre-import env/skills overrides remain a later launcher/subprocess concern.
 - Default console UX should show progress and heartbeat during long model/tool waits instead of appearing frozen.
+- Common built-in deterministic workflows, starting with daily briefing, should not require an LLM round trip merely to choose the obvious tool.
 
 ## Risks and Gaps
 
-- Validation after slice 14 passed: 97 tests OK.
+- Validation after slice 15 passed: 99 tests OK.
 - Tray/chat UI has no proposal review controls yet.
 - Tray/chat now receives the same status callbacks, but it does not yet have a timed heartbeat like the console.
+- If a backend call is abandoned with `Ctrl+C`, the daemon request may still finish in the background; a future subprocess worker can provide hard cancellation.
 - Durable approval records, exact-call resume, task ledger, and approval task events exist.
 - A file-backed task/event ledger exists; no SQLite store yet.
 - A protocol-neutral worker adapter contract and minimal in-process Paimon adapter exist; no concrete Paimon subprocess worker exists yet.

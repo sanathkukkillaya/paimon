@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import queue
 import site
 import struct
 import subprocess
@@ -133,7 +134,7 @@ def print_banner() -> None:
     """
     print(banner)
     print("Type your message to begin.")
-    print("Commands: /voice (speak), /service (wake word), /tray (UI), /tts, /facts, /fact_proposals, /reset, /help, /exit")
+    print("Commands: /briefing, /voice (speak), /service (wake word), /tray (UI), /tts, /facts, /fact_proposals, /reset, /help, /exit")
     print("-" * 70)
 
 
@@ -147,6 +148,7 @@ def print_help() -> None:
     print("  /voice status           - Check microphone and speech-to-text readiness.")
     print("  /service                - Start always-listening 'Hey PAIMON' wake word mode.")
     print("  /tray                   - Launch system tray icon + popup chat UI.")
+    print("  /briefing               - Run the daily briefing directly, without waiting on the model.")
     print("  /tts [on|off|status]    - Toggle or check spoken TTS replies in console.")
     print("  /voice-out [on|off]     - Alias for /tts.")
     print("  /facts                  - Show durable facts remembered about you.")
@@ -185,6 +187,31 @@ def show_tool(name: str, args: dict, result: str) -> None:
     print(f"  [tool] {name}({args}) -> {preview[:140]}")
 
 
+def is_daily_briefing_request(text: str) -> bool:
+    normalized = " ".join(str(text or "").lower().strip().split())
+    return bool(
+        normalized
+        and "briefing" in normalized
+        and any(word in normalized for word in ("daily", "morning", "today", "status"))
+    )
+
+
+def run_direct_briefing(memory: Memory, tts: TTS | None = None, speak_replies: bool = False) -> None:
+    print("[System: building your daily briefing directly...]")
+    try:
+        from skills.briefing import daily_briefing
+
+        response = daily_briefing()
+    except Exception as exc:  # noqa: BLE001
+        response = f"Error: daily briefing failed: {exc}"
+
+    memory.add("user", "Give me my daily briefing.")
+    memory.add("assistant", response)
+    print(f"PAIMON: {response}")
+    if speak_replies and tts is not None and response and not response.startswith("Error:"):
+        tts.speak_async(response)
+
+
 def run_chat_turn(
     orchestrator: Orchestrator,
     user_input: str,
@@ -193,60 +220,82 @@ def run_chat_turn(
 ) -> None:
     """Run one turn with live streaming + tool status, print, optionally speak."""
     print("PAIMON...", end="", flush=True)
+    result_queue: queue.Queue = queue.Queue(maxsize=1)
+    print_lock = threading.Lock()
+    cancelled = threading.Event()
     stream_state = {
         "started": False,
-        "done": False,
         "status": "thinking...",
         "started_at": time.monotonic(),
     }
 
-    def heartbeat():
-        while not stream_state["done"]:
-            time.sleep(5)
-            if stream_state["done"] or stream_state["started"]:
-                continue
-            elapsed = int(time.monotonic() - stream_state["started_at"])
-            status = stream_state["status"]
-            print("\r" + " " * 90 + "\r", end="", flush=True)
-            print(f"[System: still working ({elapsed}s) - {status}. Press Ctrl+C to interrupt.]")
+    def status_callback(status):
+        if cancelled.is_set():
+            return
+        stream_state["status"] = status
+        with print_lock:
+            if stream_state["started"]:
+                print()
+                stream_state["started"] = False
+            else:
+                print("\r" + " " * 60 + "\r", end="", flush=True)
+            print(f"[System: {status}]")
             print("PAIMON...", end="", flush=True)
 
-    heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
-    heartbeat_thread.start()
-
-    def status_callback(status):
-        stream_state["status"] = status
-        if stream_state["started"]:
-            print()
-            stream_state["started"] = False
-        else:
-            print("\r" + " " * 60 + "\r", end="", flush=True)
-        print(f"[System: {status}]")
-        print("PAIMON...", end="", flush=True)
-
     def stream_callback(chunk):
+        if cancelled.is_set():
+            return
         stream_state["status"] = "streaming response..."
-        if not stream_state["started"]:
-            print("\r" + " " * 60 + "\r", end="", flush=True)
-            print("PAIMON: ", end="", flush=True)
-            stream_state["started"] = True
-            chunk = chunk.lstrip()
-        print(chunk, end="", flush=True)
+        with print_lock:
+            if not stream_state["started"]:
+                print("\r" + " " * 60 + "\r", end="", flush=True)
+                print("PAIMON: ", end="", flush=True)
+                stream_state["started"] = True
+                chunk = chunk.lstrip()
+            print(chunk, end="", flush=True)
 
-    try:
-        response = orchestrator.respond(
-            user_input,
-            on_tool=show_tool,
-            confirm=confirm,
-            status_callback=status_callback,
-            stream_callback=stream_callback,
-        )
-    except KeyboardInterrupt:
-        stream_state["done"] = True
-        print("\n[System: Generation interrupted by user.]")
+    def tool_callback(name: str, args: dict, result: str) -> None:
+        if cancelled.is_set():
+            return
+        with print_lock:
+            show_tool(name, args, result)
+
+    def worker() -> None:
+        try:
+            response = orchestrator.respond(
+                user_input,
+                on_tool=tool_callback,
+                confirm=confirm,
+                status_callback=status_callback,
+                stream_callback=stream_callback,
+            )
+            result_queue.put(("ok", response))
+        except Exception as exc:  # noqa: BLE001
+            result_queue.put(("error", f"Error: {exc}"))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    while True:
+        try:
+            kind, response = result_queue.get(timeout=5)
+            break
+        except queue.Empty:
+            elapsed = int(time.monotonic() - stream_state["started_at"])
+            status = stream_state["status"]
+            with print_lock:
+                if not stream_state["started"]:
+                    print("\r" + " " * 90 + "\r", end="", flush=True)
+                    print(f"[System: still working ({elapsed}s) - {status}. Press Ctrl+C to stop waiting.]")
+                    print("PAIMON...", end="", flush=True)
+        except KeyboardInterrupt:
+            cancelled.set()
+            print("\n[System: Stopped waiting for this turn. The backend request may finish in the background.]")
+            return
+
+    if kind == "error":
+        print("\r" + " " * 60 + "\r", end="", flush=True)
+        print(f"PAIMON: {response}")
         return
-    finally:
-        stream_state["done"] = True
 
     if stream_state["started"]:
         print()
@@ -373,6 +422,9 @@ def main(argv=None) -> int:
                 if command == "/reset":
                     memory.reset()
                     print("PAIMON: Memory buffer cleared. Facts are kept. Let's pretend that never happened.")
+                    continue
+                if command in ("/briefing", "/daily", "/daily_briefing"):
+                    run_direct_briefing(memory, tts=tts, speak_replies=speak_replies)
                     continue
                 if command == "/forget_fact" or command.startswith("/forget_fact "):
                     fact = user_input.split(maxsplit=1)[1].strip() if " " in user_input else ""
@@ -511,6 +563,9 @@ def main(argv=None) -> int:
                 continue
 
             # ---- normal chat ----
+            if is_daily_briefing_request(user_input):
+                run_direct_briefing(memory, tts=tts, speak_replies=speak_replies)
+                continue
             run_chat_turn(orchestrator, user_input, tts=tts, speak_replies=speak_replies)
 
     except Exception as e:  # noqa: BLE001
