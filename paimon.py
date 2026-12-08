@@ -22,6 +22,8 @@ import site
 import struct
 import subprocess
 import sys
+import threading
+import time
 
 # Allow `python paimon.pyw` / `pythonw.exe` to find venv site-packages.
 for _site_dir in os.environ.get("PAIMON_VENV_SITES", "").split(os.pathsep):
@@ -191,9 +193,29 @@ def run_chat_turn(
 ) -> None:
     """Run one turn with live streaming + tool status, print, optionally speak."""
     print("PAIMON...", end="", flush=True)
-    stream_state = {"started": False}
+    stream_state = {
+        "started": False,
+        "done": False,
+        "status": "thinking...",
+        "started_at": time.monotonic(),
+    }
+
+    def heartbeat():
+        while not stream_state["done"]:
+            time.sleep(5)
+            if stream_state["done"] or stream_state["started"]:
+                continue
+            elapsed = int(time.monotonic() - stream_state["started_at"])
+            status = stream_state["status"]
+            print("\r" + " " * 90 + "\r", end="", flush=True)
+            print(f"[System: still working ({elapsed}s) - {status}. Press Ctrl+C to interrupt.]")
+            print("PAIMON...", end="", flush=True)
+
+    heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
+    heartbeat_thread.start()
 
     def status_callback(status):
+        stream_state["status"] = status
         if stream_state["started"]:
             print()
             stream_state["started"] = False
@@ -203,6 +225,7 @@ def run_chat_turn(
         print("PAIMON...", end="", flush=True)
 
     def stream_callback(chunk):
+        stream_state["status"] = "streaming response..."
         if not stream_state["started"]:
             print("\r" + " " * 60 + "\r", end="", flush=True)
             print("PAIMON: ", end="", flush=True)
@@ -219,8 +242,11 @@ def run_chat_turn(
             stream_callback=stream_callback,
         )
     except KeyboardInterrupt:
+        stream_state["done"] = True
         print("\n[System: Generation interrupted by user.]")
         return
+    finally:
+        stream_state["done"] = True
 
     if stream_state["started"]:
         print()

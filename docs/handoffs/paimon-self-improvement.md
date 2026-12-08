@@ -15,7 +15,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/paimon-self-improvement-plan.md`
   - `docs/handoffs/paimon-self-improvement.md`
 - The project baseline and Celestia slices are now committed on `celestia-dev`; do not reset, clean, overwrite, or discard future local work.
-- Validation on `celestia-dev`: `python -m unittest discover -s tests -v` ran 95 tests OK after slice 13.
+- Validation on `celestia-dev`: `.\venv\Scripts\python.exe -m unittest discover -s tests -v` ran 97 tests OK after slice 14.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -286,6 +286,25 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 14: Console Progress Visibility for Long Turns
+
+Reduced blind-box behavior during tool-using turns:
+
+- `Orchestrator` now emits `thinking...` status callbacks before model calls.
+- Tool completion now emits `<tool> finished; summarizing result...`.
+- `daily_briefing` has a specific status message: `building your daily briefing...`.
+- Console chat now prints heartbeat lines every 5 seconds during silent waits, including elapsed time and the current status.
+- The heartbeat tells the creator that `Ctrl+C` can interrupt the turn.
+- Tests cover status callback ordering and the daily briefing status string.
+
+Files changed for this slice:
+
+- `core/orchestrator.py`
+- `paimon.py`
+- `tests/test_orchestrator.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -303,11 +322,13 @@ Files changed for this slice:
 - The first API slice is a token-auth router only; server startup and phone exposure remain separate gated decisions.
 - The HTTP wrapper is also opt-in; default Paimon entry points do not start a server.
 - Realm host construction derives paths but does not mutate process environment; pre-import env/skills overrides remain a later launcher/subprocess concern.
+- Default console UX should show progress and heartbeat during long model/tool waits instead of appearing frozen.
 
 ## Risks and Gaps
 
-- Validation after slice 13 passed: 95 tests OK.
+- Validation after slice 14 passed: 97 tests OK.
 - Tray/chat UI has no proposal review controls yet.
+- Tray/chat now receives the same status callbacks, but it does not yet have a timed heartbeat like the console.
 - Durable approval records, exact-call resume, task ledger, and approval task events exist.
 - A file-backed task/event ledger exists; no SQLite store yet.
 - A protocol-neutral worker adapter contract and minimal in-process Paimon adapter exist; no concrete Paimon subprocess worker exists yet.

@@ -77,6 +77,21 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(seen, ["current_time"])
         self.assertIn("TOOL_RESULT [current_time]", fake.calls[1][-1]["content"])
 
+    def test_status_callbacks_show_tool_progress_and_summary_phase(self):
+        orch, _ = self.make(tool_call("current_time"), final("It is time."))
+        statuses = []
+
+        self.assertEqual(orch.respond("time", status_callback=statuses.append), "It is time.")
+
+        self.assertIn("thinking...", statuses)
+        self.assertIn("checking the clock...", statuses)
+        self.assertIn("current_time finished; summarizing result...", statuses)
+
+    def test_daily_briefing_has_specific_status_text(self):
+        orch, _ = self.make(final("ok"))
+
+        self.assertEqual(orch._format_tool_status("daily_briefing", {}), "building your daily briefing...")
+
     def test_plain_text_is_accepted(self):
         orch, _ = self.make("Just a plain reply.")
         self.assertEqual(orch.respond("hi"), "Just a plain reply.")

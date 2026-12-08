@@ -256,6 +256,7 @@ class Orchestrator:
             "open_app": f"opening '{p.get('name', p.get('app_name', ''))}'...",
             "open_application": f"opening '{p.get('name', p.get('app_name', ''))}'...",
             "remember_fact": "proposing a memory update...",
+            "daily_briefing": "building your daily briefing...",
             "current_time": "checking the clock...",
         }
         return status_map.get(tool_name, f"running tool '{tool_name}'...")
@@ -312,6 +313,8 @@ class Orchestrator:
         retried = False
 
         for _ in range(config.MAX_TOOL_STEPS + 1):
+            if status_callback:
+                status_callback("thinking...")
             raw, streaming_started = self._collect_response(working, stream_callback)
 
             if raw.startswith("Error:"):
@@ -349,6 +352,8 @@ class Orchestrator:
                 result = self._run_tool(name, args, confirm, allowed_tools=allowed_tools, task_id=task_id)
                 if on_tool:
                     on_tool(name, args, result)
+                if status_callback:
+                    status_callback(f"{name} finished; summarizing result...")
                 working += [
                     {"role": "assistant", "content": raw},
                     {"role": "user", "content": f"TOOL_RESULT [{name}]: {result}\nContinue. Reply with JSON only."},
