@@ -1,6 +1,6 @@
 # Celestia/Paimon Implementation Handoff
 
-Date: 2026-12-07
+Date: 2026-12-08
 Branch: `celestia-dev`
 Checkout: `D:\Sandbox\skukkillaya-paimon`
 Single tracked handoff path: `docs/handoffs/paimon-self-improvement.md`
@@ -15,7 +15,7 @@ This file is intentionally retained at its original path for continuity, but it 
   - `docs/paimon-self-improvement-plan.md`
   - `docs/handoffs/paimon-self-improvement.md`
 - The project baseline and Celestia slices are now committed on `celestia-dev`; do not reset, clean, overwrite, or discard future local work.
-- Validation on `celestia-dev`: `.\venv\Scripts\python.exe -m unittest discover -s tests -v` ran 99 tests OK after slice 15.
+- Validation on `celestia-dev`: `.\venv\Scripts\python.exe -m unittest discover -s tests -v` ran 102 tests OK after slice 16.
 
 Next validation command remains `python -m unittest discover -s tests -v`.
 
@@ -323,6 +323,25 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 16: Reasoning-Model Compatibility Hardening
+
+Fixed the silent-response failure seen with reasoning-capable local models:
+
+- `LLMManager.get_response(...)` now treats empty final content as a backend compatibility failure.
+- Empty responses are retried once with `reasoning_effort="none"` and OpenAI-compatible `extra_body={"think": False}` hints.
+- Optional compatibility fields are dropped if a backend rejects them with `BadRequestError`.
+- If the retry is still empty, PAIMON returns a visible `Error:` explaining that the backend produced no user-visible answer instead of silently returning blank text.
+- `stream_response(...)` now falls back to the same non-stream compatibility retry if a stream ends without any visible content.
+- Tests cover non-stream retry, stream fallback, and the still-empty visible-error path.
+- Live configured LLM smoke check returned `PAIMON configured works`.
+
+Files changed for this slice:
+
+- `core/llm.py`
+- `tests/test_llm.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -342,10 +361,12 @@ Files changed for this slice:
 - Realm host construction derives paths but does not mutate process environment; pre-import env/skills overrides remain a later launcher/subprocess concern.
 - Default console UX should show progress and heartbeat during long model/tool waits instead of appearing frozen.
 - Common built-in deterministic workflows, starting with daily briefing, should not require an LLM round trip merely to choose the obvious tool.
+- Reasoning-capable models are supported at the provider boundary; PAIMON should not require users to hand-tune `.env` just to avoid blank reasoning-only replies.
 
 ## Risks and Gaps
 
-- Validation after slice 15 passed: 99 tests OK.
+- Validation after slice 16 passed: 102 tests OK.
+- Configured LLM smoke check passed with `PAIMON configured works`.
 - Tray/chat UI has no proposal review controls yet.
 - Tray/chat now receives the same status callbacks, but it does not yet have a timed heartbeat like the console.
 - If a backend call is abandoned with `Ctrl+C`, the daemon request may still finish in the background; a future subprocess worker can provide hard cancellation.
@@ -370,4 +391,4 @@ Add the next safe subprocess-launcher foundation:
 
 ## OpenCode Continuation Prompt
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, minimal in-process Paimon worker adapter, opt-in managed worker factory, token-auth local API router, opt-in loopback HTTP wrapper, and opt-in realm host config builder as validated existing work. Implement a dry-run subprocess launcher foundation next, with tests and handoff update.
+Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, minimal in-process Paimon worker adapter, opt-in managed worker factory, token-auth local API router, opt-in loopback HTTP wrapper, opt-in realm host config builder, console progress/interruptibility, direct briefing path, and reasoning-model compatibility hardening as validated existing work. Implement a dry-run subprocess launcher foundation next, with tests and handoff update.

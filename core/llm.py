@@ -91,8 +91,7 @@ class LLMManager:
             )
         return f"Error: Unexpected error.\nPAIMON: Something went wrong internally: {error}."
 
-    def _create_completion(self, messages: list[dict], stream: bool):
-        """Create a chat completion, retrying once without extras the backend rejects."""
+    def _completion_kwargs(self, messages: list[dict], stream: bool, compatibility: bool = False) -> dict:
         kwargs: dict = {
             "model": self.model,
             "messages": messages,
@@ -101,23 +100,76 @@ class LLMManager:
         }
         if self.max_tokens:
             kwargs["max_tokens"] = int(self.max_tokens)
-        if self.reasoning_effort:
+
+        if compatibility:
+            # OpenAI-compatible servers disagree on how to disable hidden reasoning.
+            # These hints are harmless when supported, and are dropped on BadRequest.
+            kwargs["reasoning_effort"] = "none"
+            kwargs["extra_body"] = {"think": False}
+        elif self.reasoning_effort:
             kwargs["reasoning_effort"] = self.reasoning_effort
-        try:
-            return self.client.chat.completions.create(**kwargs)
-        except openai.BadRequestError:
-            # Some backends reject unknown fields; drop optional extras and retry once.
-            dropped = False
-            if "reasoning_effort" in kwargs:
-                kwargs.pop("reasoning_effort")
-                self.reasoning_effort = None
-                dropped = True
-            if not dropped and "max_tokens" in kwargs:
-                kwargs.pop("max_tokens")
-                dropped = True
-            if dropped:
+        return kwargs
+
+    def _create_completion(self, messages: list[dict], stream: bool, compatibility: bool = False):
+        """Create a chat completion, retrying without extras the backend rejects."""
+        kwargs = self._completion_kwargs(messages, stream, compatibility=compatibility)
+        optional_fields = ("reasoning_effort", "extra_body", "max_tokens")
+        while True:
+            try:
                 return self.client.chat.completions.create(**kwargs)
-            raise
+            except openai.BadRequestError:
+                dropped = False
+                for field in optional_fields:
+                    if field in kwargs:
+                        kwargs.pop(field)
+                        if field == "reasoning_effort" and not compatibility:
+                            self.reasoning_effort = None
+                        dropped = True
+                        break
+                if not dropped:
+                    raise
+
+    def _message_content(self, response) -> str:
+        if not getattr(response, "choices", None):
+            return ""
+        message = getattr(response.choices[0], "message", None)
+        return (getattr(message, "content", None) or "").strip()
+
+    def _has_reasoning_payload(self, response) -> bool:
+        if not getattr(response, "choices", None):
+            return False
+        message = getattr(response.choices[0], "message", None)
+        for field in ("reasoning", "reasoning_content", "thinking"):
+            if getattr(message, field, None):
+                return True
+        return False
+
+    def _finish_reason(self, response) -> str:
+        if not getattr(response, "choices", None):
+            return "no_choices"
+        return str(getattr(response.choices[0], "finish_reason", "") or "")
+
+    def _empty_response_error(self, response) -> str:
+        details = []
+        finish_reason = self._finish_reason(response)
+        if finish_reason:
+            details.append(f"finish_reason={finish_reason}")
+        if self._has_reasoning_payload(response):
+            details.append("reasoning_only=true")
+        suffix = f" ({', '.join(details)})" if details else ""
+        return (
+            "Error: Empty final response from LLM backend.\n"
+            "PAIMON: The model returned no user-visible answer after a compatibility retry"
+            f"{suffix}. Try a non-reasoning model, set LLM_REASONING_EFFORT=none, "
+            "or check whether this backend supports disabling hidden thinking."
+        )
+
+    def _retry_empty_response(self, messages: list[dict]) -> str:
+        response = self._create_completion(messages, stream=False, compatibility=True)
+        content = self._message_content(response)
+        if content:
+            return content
+        return self._empty_response_error(response)
 
     # ---------- public API ----------
     def get_response(self, conversation_history: list[dict]) -> str:
@@ -125,8 +177,10 @@ class LLMManager:
         messages = self._prepare_messages(conversation_history)
         try:
             response = self._create_completion(messages, stream=False)
-            content = response.choices[0].message.content if response.choices else None
-            return (content or "").strip()
+            content = self._message_content(response)
+            if content:
+                return content
+            return self._retry_empty_response(messages)
         except Exception as e:  # noqa: BLE001 - surface as PAIMON-style error text
             return self._format_error(e)
 
@@ -139,10 +193,13 @@ class LLMManager:
             for chunk in stream:
                 if not chunk.choices:
                     continue
-                content = chunk.choices[0].delta.content
+                delta = getattr(chunk.choices[0], "delta", None)
+                content = getattr(delta, "content", None)
                 if content:
                     yielded_any = True
                     yield content
+            if not yielded_any:
+                yield self._retry_empty_response(messages)
         except Exception as e:  # noqa: BLE001
             err_msg = self._format_error(e)
             yield f"\n{err_msg}" if yielded_any else err_msg
