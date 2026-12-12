@@ -44,6 +44,7 @@ class WakeWordService:
         on_assistant_message=None,
         on_status=None,
         on_transcript=None,
+        on_command=None,
         announce_startup=True,
     ):
         self.voice = voice or VoiceInput()
@@ -57,6 +58,7 @@ class WakeWordService:
         self.on_assistant_message = on_assistant_message
         self.on_status = on_status
         self.on_transcript = on_transcript  # (transcript, matched) -> None; diagnostic only, never opens/starts anything
+        self.on_command = on_command
         self.announce_startup = announce_startup
         self.running = False
         self._stop_event = threading.Event()
@@ -154,6 +156,30 @@ class WakeWordService:
         print(f"\nYou (voice): {command_text}")
         if self.on_user_message:
             self.on_user_message(command_text)
+
+        if self.on_command:
+            try:
+                result = self.on_command(command_text) or {}
+                state = result.get("state", "failed") if isinstance(result, dict) else "failed"
+                response = str(result.get("message", "")) if isinstance(result, dict) else str(result)
+                if state == "waiting_approval":
+                    response = "I need your approval. Open Paimon to review the pending action."
+                elif state != "complete":
+                    response = response or "I could not complete that task."
+                    if self.on_assistant_message:
+                        self.on_assistant_message(response, is_error=True)
+                    self.tts.speak("I encountered an error processing that request.")
+                    return
+                if self.on_assistant_message:
+                    self.on_assistant_message(response, is_error=False)
+                if response:
+                    self.tts.speak(response)
+            except Exception as exc:  # noqa: BLE001 - voice task errors are surfaced to the user
+                response = f"Error: {exc}"
+                if self.on_assistant_message:
+                    self.on_assistant_message(response, is_error=True)
+                self.tts.speak("I encountered an error processing that request.")
+            return
 
         with self.history_lock:
             self.history.append({"role": "user", "content": command_text})

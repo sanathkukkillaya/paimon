@@ -1,14 +1,18 @@
 import json
+import threading
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.local_api import LocalPaimonApi  # noqa: E402
-from core.local_server import dispatch_http, validate_loopback_bind  # noqa: E402
+from core.local_server import _request_peer, create_local_server, dispatch_http, validate_loopback_bind  # noqa: E402
 from core.managed_worker import build_managed_worker  # noqa: E402
+from celestia.realm import RealmConfig  # noqa: E402
 
 
 class FakeLLM:
@@ -47,6 +51,25 @@ class LocalServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_loopback_bind("0.0.0.0")
 
+    def test_private_proxy_identity_scopes_rate_limits_and_audit(self):
+        self.assertEqual(
+            _request_peer({"tailscale-user-login": "creator@example.com"}, ("127.0.0.1", 1234)),
+            "tailscale:creator@example.com",
+        )
+        self.assertEqual(
+            _request_peer({"Tailscale-User-Login": "spoofed@example.com"}, ("192.168.1.5", 1234)),
+            "192.168.1.5",
+        )
+        self.assertEqual(_request_peer({}, ("127.0.0.1", 1234)), "127.0.0.1")
+        self.assertEqual(
+            _request_peer({"X-Forwarded-For": "192.168.1.5, 127.0.0.1"}, ("127.0.0.1", 1234)),
+            "proxy:192.168.1.5",
+        )
+        self.assertEqual(
+            _request_peer({"X-Forwarded-For": "spoofed@example.com"}, ("192.168.1.5", 1234)),
+            "192.168.1.5",
+        )
+
     def test_dispatch_http_routes_to_local_api(self):
         status, payload = dispatch_http(
             self.build_api(),
@@ -59,6 +82,55 @@ class LocalServerTests(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(body["task"]["state"], "complete")
+
+    def test_opt_in_pwa_is_same_origin_rate_limited_and_audited(self):
+        managed = build_managed_worker(
+            memory_dir=self.root / "memory", ledger_path=self.root / "ledger.json",
+            approvals_path=self.root / "approvals.json", llm=FakeLLM([final("done")]),
+        )
+        api = LocalPaimonApi(
+            managed.worker, token="secret",
+            realm_config=RealmConfig(name="personal", pwa_enabled=True, private_transport_enabled=False),
+        )
+        server = create_local_server(api, port=0, rate_limit=1)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with urllib.request.urlopen(base + "/", timeout=3) as response:
+                self.assertIn("text/html", response.headers["Content-Type"])
+                self.assertIn("Content-Security-Policy", response.headers)
+            request = urllib.request.Request(base + "/api/realm", headers={"Authorization": "Bearer secret"})
+            with urllib.request.urlopen(request, timeout=3) as response:
+                self.assertEqual(json.loads(response.read())["realm"], "personal")
+            with self.assertRaises(urllib.error.HTTPError) as limited:
+                urllib.request.urlopen(request, timeout=3)
+            self.assertEqual(limited.exception.code, 429)
+            audit = (self.root / "ledger.json").parent / "audit.jsonl"
+            self.assertTrue(audit.is_file())
+            self.assertNotIn("secret", audit.read_text(encoding="utf-8"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_pwa_assets_require_realm_opt_in(self):
+        managed = build_managed_worker(
+            memory_dir=self.root / "memory", ledger_path=self.root / "ledger.json",
+            approvals_path=self.root / "approvals.json", llm=FakeLLM([final("done")]),
+        )
+        api = LocalPaimonApi(managed.worker, token="secret", realm_config=RealmConfig(name="personal"))
+        server = create_local_server(api, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as disabled:
+                urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/", timeout=3)
+            self.assertEqual(disabled.exception.code, 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":

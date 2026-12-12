@@ -6,9 +6,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from celestia.approvals import PENDING, FileApprovalStore  # noqa: E402
+from celestia.approvals import EXECUTED, PENDING, FileApprovalStore  # noqa: E402
 from celestia.ledger import COMPLETE, WAITING_APPROVAL, FileLedger  # noqa: E402
-from celestia.worker import RUNNING, ApprovalResume, WorkerRequest  # noqa: E402
+from celestia.policy import RiskTier  # noqa: E402
+from celestia.worker import FAILED, RUNNING, ApprovalResume, WorkerRequest  # noqa: E402
 from core.memory import Memory  # noqa: E402
 from core.orchestrator import Orchestrator  # noqa: E402
 from core.worker_adapter import PaimonWorkerAdapter  # noqa: E402
@@ -96,6 +97,29 @@ class PaimonWorkerAdapterTests(unittest.TestCase):
 
         self.assertEqual(result.state, "canceled")
         self.assertEqual(self.ledger.get_task("task-1").state, "canceled")
+
+    def test_resume_rechecks_original_per_task_allowlist(self):
+        # Construction-time access to web_search cannot widen a run whose
+        # original per-task allowlist omitted it.
+        fake = FakeLLM([final("unused")])
+        orch = Orchestrator(
+            fake, self.memory, allowed_tools=("current_time", "web_search"),
+            approval_store=self.store, ledger=self.ledger,
+        )
+        orch._execute_tool = lambda _tool, _name, _args, _confirm: "search result"
+        adapter = PaimonWorkerAdapter(orch, self.ledger, default_allowed_tools=("current_time", "web_search"))
+        self.ledger.create_task("Search", task_id="task-1")
+        self.ledger.append_event("task-1", "worker.input", {"prompt": "search", "allowed_tools": ["current_time"]})
+        approval = self.store.create_pending(
+            "web_search", {"query": "blocked"}, RiskTier.APPROVAL_REQUIRED, task_id="task-1",
+        )
+
+        result = adapter.resume_approval(ApprovalResume(task_id="task-1", approval_id=approval.id, approved=True))
+
+        self.assertEqual(result.state, FAILED)
+        self.assertIn("not allowed in this run", result.message)
+        self.assertNotEqual(self.store.get(approval.id).status, EXECUTED)
+        self.assertNotIn("search result", result.message)
 
 
 if __name__ == "__main__":

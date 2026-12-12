@@ -66,11 +66,12 @@ def validate_realm_config(config: RealmConfig) -> RealmConfig:
     if config.pwa_enabled:
         if not config.token_auth_enabled:
             raise RealmValidationError("PWA access requires token authentication")
-        if not config.private_transport_enabled:
-            raise RealmValidationError("PWA access requires TLS or private transport")
 
-    if not config.pwa_enabled and not _is_loopback(config.api_bind_host):
-        raise RealmValidationError("non-PWA API must bind to loopback only")
+    if not _is_loopback(config.api_bind_host):
+        if not config.pwa_enabled:
+            raise RealmValidationError("non-PWA API must bind to loopback only")
+        if not config.private_transport_enabled:
+            raise RealmValidationError("phone access requires TLS or private transport")
 
     return config
 

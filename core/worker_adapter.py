@@ -5,8 +5,10 @@ package stays protocol/data oriented and does not import this module.
 """
 from __future__ import annotations
 
+import json
 from typing import Iterable
 
+from celestia.approvals import APPROVED, EXECUTED, PENDING
 from celestia.ledger import CANCELED, COMPLETE, FileLedger
 from celestia.worker import (
     CANCELED as WORKER_CANCELED,
@@ -21,6 +23,7 @@ from celestia.worker import (
     WorkerResult,
 )
 from core.orchestrator import Orchestrator
+from core.workflows import is_daily_briefing_request, run_daily_briefing
 from tools import REGISTRY
 
 
@@ -49,8 +52,28 @@ class PaimonWorkerAdapter:
     def submit(self, request: WorkerRequest) -> WorkerResult:
         task = self._ensure_task(request)
         allowed_tools = request.allowed_tools if request.allowed_tools is not None else self.default_allowed_tools
+        self.ledger.append_event(task.id, "worker.input", {
+            "prompt": request.prompt,
+            "allowed_tools": list(allowed_tools) if allowed_tools is not None else None,
+        })
         self.ledger.append_event(task.id, "worker.submitted", {"realm": request.realm})
         self.ledger.set_task_state(task.id, RUNNING)
+
+        if is_daily_briefing_request(request.prompt) and (
+            allowed_tools is None or "daily_briefing" in allowed_tools
+        ):
+            try:
+                answer = run_daily_briefing()
+                if self.orchestrator.memory is not None:
+                    self.orchestrator.memory.add("user", request.prompt)
+                    self.orchestrator.memory.add("assistant", answer)
+            except Exception as exc:  # noqa: BLE001 - deterministic workflow errors become visible task failures
+                self.ledger.append_event(task.id, "worker.failed", {"error": str(exc)})
+                self.ledger.set_task_state(task.id, FAILED, {"error": str(exc)})
+                return WorkerResult(task.id, FAILED, f"Error: daily briefing failed: {exc}")
+            self.ledger.append_event(task.id, "worker.completed", {"message": answer})
+            self.ledger.set_task_state(task.id, COMPLETE)
+            return WorkerResult(task.id, WORKER_COMPLETE, answer)
 
         try:
             answer = self.orchestrator.execute_turn(
@@ -92,6 +115,10 @@ class PaimonWorkerAdapter:
         if store is None:
             return WorkerResult(resume.task_id, FAILED, "no approval store configured")
 
+        request = store.get(resume.approval_id)
+        if request is None or request.task_id != resume.task_id:
+            return WorkerResult(resume.task_id, FAILED, "approval does not belong to this task")
+
         if not resume.approved:
             ok, message = store.reject(resume.approval_id)
             if not ok:
@@ -99,10 +126,85 @@ class PaimonWorkerAdapter:
             self.ledger.set_task_state(resume.task_id, CANCELED, {"approval_id": resume.approval_id})
             return WorkerResult(resume.task_id, WORKER_CANCELED, message)
 
-        result = self.orchestrator.execute_approved_tool(resume.approval_id)
+        if request.status == PENDING:
+            ok, message = store.approve(resume.approval_id)
+            if not ok:
+                return WorkerResult(resume.task_id, FAILED, message)
+            request = store.get(resume.approval_id)
+        if request is None or request.status == EXECUTED:
+            message = "The approved action already ran; the task needs attention before it can continue."
+            self.ledger.set_task_state(resume.task_id, "needs_attention", {"approval_id": resume.approval_id})
+            self.ledger.append_event(resume.task_id, "worker.needs_attention", {"approval_id": resume.approval_id})
+            return WorkerResult(resume.task_id, "needs_attention", message)
+        if request.status != APPROVED:
+            return WorkerResult(resume.task_id, FAILED, f"approval is {request.status}, not approved")
+
+        self.ledger.set_task_state(resume.task_id, RUNNING, {"approval_id": resume.approval_id})
+
+        # Re-check the *original per-task* allowlist on resume, not merely the
+        # realm-wide allowlist with which this worker was constructed.
+        events_before = self.ledger.list_events(resume.task_id)
+        inputs = [event.payload for event in events_before if event.type == "worker.input"]
+        task = self.ledger.get_task(resume.task_id)
+        original = inputs[0] if inputs else {"prompt": task.title if task else "Continue the approved task."}
+        allowed = original.get("allowed_tools")
+        original_allowed = tuple(str(tool) for tool in allowed) if allowed is not None else None
+        construction_allowed = self.orchestrator.tool_policy.allowed_tools
+        if original_allowed is None:
+            allowed_tools = None if construction_allowed is None else tuple(sorted(construction_allowed))
+        elif construction_allowed is None:
+            allowed_tools = original_allowed
+        else:
+            construction_set = set(construction_allowed)
+            allowed_tools = tuple(tool for tool in original_allowed if tool in construction_set)
+
+        result, consumed_by_this_call = self.orchestrator.execute_approved_tool_checked(
+            resume.approval_id, allowed_tools=allowed_tools,
+        )
         self.ledger.append_event(resume.task_id, "worker.approval_resumed", {"approval_id": resume.approval_id})
+        consumed = store.get(resume.approval_id)
+        if not consumed_by_this_call or consumed is None or consumed.status != EXECUTED:
+            self.ledger.append_event(resume.task_id, "worker.approval_failed", {
+                "approval_id": resume.approval_id, "message": result,
+            })
+            self.ledger.set_task_state(resume.task_id, FAILED, {"approval_id": resume.approval_id})
+            return WorkerResult(resume.task_id, FAILED, result)
+
+        self.ledger.append_event(resume.task_id, "worker.approved_tool_result", {
+            "approval_id": resume.approval_id,
+            "tool": consumed.tool,
+            "args": consumed.args,
+            "result": result,
+        })
+        events = self.ledger.list_events(resume.task_id)
+        working = [{"role": "user", "content": str(original.get("prompt", ""))}]
+        for event in events:
+            if event.type != "worker.approved_tool_result":
+                continue
+            payload = event.payload
+            working.extend([
+                {"role": "assistant", "content": json.dumps({
+                    "action": "tool", "tool": payload.get("tool"), "args": payload.get("args", {}),
+                }, ensure_ascii=False)},
+                {"role": "user", "content": f"TOOL_RESULT [{payload.get('tool')}]: {payload.get('result', '')}\nContinue. Reply with JSON only."},
+            ])
+        try:
+            answer = self.orchestrator.execute_turn(
+                working,
+                allowed_tools=allowed_tools,
+                task_id=resume.task_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - keep API failures visible in task state
+            self.ledger.append_event(resume.task_id, "worker.failed", {"error": str(exc)})
+            self.ledger.set_task_state(resume.task_id, FAILED, {"error": str(exc)})
+            return WorkerResult(resume.task_id, FAILED, str(exc))
+        current = self.ledger.get_task(resume.task_id)
+        if current and current.state == WAITING_APPROVAL:
+            return WorkerResult(resume.task_id, WAITING_APPROVAL, answer)
+
+        self.ledger.append_event(resume.task_id, "worker.completed", {"message": answer})
         self.ledger.set_task_state(resume.task_id, COMPLETE, {"approval_id": resume.approval_id})
-        return WorkerResult(resume.task_id, WORKER_COMPLETE, result)
+        return WorkerResult(resume.task_id, WORKER_COMPLETE, answer)
 
     def _ensure_task(self, request: WorkerRequest):
         task = self.ledger.get_task(request.task_id)

@@ -15,7 +15,7 @@ from core.orchestrator import Orchestrator
 from core.tts import TTS
 from core.voice import VoiceInput
 from core.wakeword import WakeWordService
-from ui.chat_window import ChatWindow
+from ui.pwa_desktop import PwaDesktopWindow
 
 
 def create_tray_icon_image(listening: bool = False) -> Image.Image:
@@ -60,17 +60,9 @@ class PaimonTrayApp:
         self._wake_thread: threading.Thread | None = None
         self._start_listening = start_listening
 
-        self.chat_window = ChatWindow(
-            model_name=self.llm.model,
-            on_submit=self._handle_text_submit,
-            on_voice=self._handle_voice_button,
-            on_clear=self._handle_clear_history,
-            on_quit=self.quit,
-            start_visible=start_chat_open,
-            on_list_devices=self.list_microphones,
-            on_select_device=self.select_microphone,
-            on_get_active_device=self.active_mic_identifier,
-        )
+        self.chat_window = PwaDesktopWindow(on_quit=self.quit)
+        if start_chat_open:
+            self.chat_window.show()
 
         self.icon = pystray.Icon(
             config.PROJECT_NAME,
@@ -176,60 +168,29 @@ class PaimonTrayApp:
             self.history.clear()
 
     def _handle_text_submit(self, user_input: str) -> None:
-        self.chat_window.post_busy(True)
-        self.chat_window.post_status("Thinking...")
-        stream_started = {"value": False}
-
-        def status_callback(status: str) -> None:
-            self.chat_window.post_status(status)
-            self.chat_window.post_system_message(status)
-
-        def stream_callback(chunk: str) -> None:
-            stream_started["value"] = True
-            self.chat_window.post_stream_chunk(chunk)
-
         try:
-            with self.history_lock:
-                self.history.append({"role": "user", "content": user_input})
-                snapshot = list(self.history)
-
-            response = self.orchestrator.execute_turn(
-                snapshot,
-                status_callback=status_callback,
-                stream_callback=stream_callback,
-            )
-
-            if not response and not stream_started["value"]:
-                with self.history_lock:
-                    if self.history and self.history[-1].get("content") == user_input:
-                        self.history.pop()
-                self.chat_window.post_assistant_message("Error: Model returned an empty response.", is_error=True)
-            elif response.startswith("Error:"):
-                with self.history_lock:
-                    if self.history and self.history[-1].get("content") == user_input:
-                        self.history.pop()
-                self.chat_window.post_assistant_message(response, is_error=True)
-            else:
-                with self.history_lock:
-                    self.history.append({"role": "assistant", "content": response})
-                    if len(self.history) > config.HISTORY_MESSAGES:
-                        del self.history[: -config.HISTORY_MESSAGES]
-
-                if stream_started["value"]:
-                    self.chat_window.post_stream_end()
-                else:
-                    self.chat_window.post_assistant_message(response, is_error=False)
-
+            result = self.chat_window.submit_task(user_input)
+            state = result.get("state", "failed")
+            response = str(result.get("message", ""))
+            if state == "failed":
+                self.chat_window.post_assistant_message(response or "Paimon could not start this task.", is_error=True)
+            elif state == "waiting_approval":
                 if self.tts_enabled:
-                    self.tts.speak_async(response)
+                    self.tts.speak_async("I need your approval. Open Paimon to review the pending action.")
+            elif self.tts_enabled and response:
+                self.tts.speak_async(response)
         except Exception as e:  # noqa: BLE001
-            with self.history_lock:
-                if self.history and self.history[-1].get("content") == user_input:
-                    self.history.pop()
             self.chat_window.post_assistant_message(f"Error: {e}", is_error=True)
-        finally:
-            self.chat_window.post_busy(False)
-            self.chat_window.post_status(self._idle_status_text())
+
+    def _handle_wake_command(self, user_input: str) -> dict:
+        """Return worker status to wake-word without duplicating PWA/TTS output."""
+        try:
+            result = self.chat_window.submit_task(user_input)
+            if isinstance(result, dict):
+                return result
+            return {"state": "failed", "message": "Paimon returned an invalid worker response."}
+        except Exception as exc:  # noqa: BLE001 - spoken/reported by wake-word service
+            return {"state": "failed", "message": f"Error: {exc}"}
 
     def _idle_status_text(self) -> str:
         mode = f"Listening ('{config.WAKE_PHRASE}')" if self.listening_active else "Ready"
@@ -292,6 +253,7 @@ class PaimonTrayApp:
             tts=self.tts,
             history=self.history,
             history_lock=self.history_lock,
+            on_command=self._handle_wake_command,
             on_wake=self.chat_window.show,
             on_user_message=self.chat_window.post_user_message,
             on_assistant_message=lambda msg, is_error=False: self.chat_window.post_assistant_message(msg, is_error=is_error),

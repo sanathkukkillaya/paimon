@@ -221,28 +221,41 @@ class Orchestrator:
         This method is deliberately not part of `tools.REGISTRY`, so the model
         cannot approve or resume its own pending call.
         """
+        return self.execute_approved_tool_checked(
+            approval_id, tool_name=tool_name, args=args, confirm=confirm, allowed_tools=allowed_tools,
+        )[0]
+
+    def execute_approved_tool_checked(
+        self,
+        approval_id: str,
+        tool_name: str | None = None,
+        args: dict | None = None,
+        confirm: Confirm | None = None,
+        allowed_tools: Iterable[str] | None = None,
+    ) -> tuple[str, bool]:
+        """Return `(result, consumed_by_this_call)` for exactly-once callers."""
         if self.approval_store is None:
-            return "No approval store is configured."
+            return "No approval store is configured.", False
         request = self.approval_store.get(approval_id)
         if request is None:
-            return f"No approval request found for id: {approval_id}"
+            return f"No approval request found for id: {approval_id}", False
 
         name = str(tool_name or request.tool)
         call_args = dict(request.args if args is None else args)
         tool = REGISTRY.get(name)
         if tool is None:
-            return f"Unknown tool '{name}'. Available: {', '.join(REGISTRY)}"
+            return f"Unknown tool '{name}'. Available: {', '.join(REGISTRY)}", False
 
         decision = self._policy_for(allowed_tools).decide(name)
         if not decision.allowed:
-            return f"Tool '{name}' is not allowed in this run: {decision.reason}."
+            return f"Tool '{name}' is not allowed in this run: {decision.reason}.", False
         if not isinstance(call_args, dict):
-            return "Tool args must be a JSON object."
+            return "Tool args must be a JSON object.", False
 
         ok, _, message = self.approval_store.consume_approved(approval_id, name, call_args)
         if not ok:
-            return message
-        return self._execute_tool(tool, name, call_args, confirm)
+            return message, False
+        return self._execute_tool(tool, name, call_args, confirm), True
 
     @staticmethod
     def _format_tool_status(tool_name: str, tool_params: dict) -> str:

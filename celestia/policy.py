@@ -32,6 +32,7 @@ _DEFAULT_RISK_BY_TOOL = {
     "get_system_status": RiskTier.READ_ONLY,
     "system_status": RiskTier.READ_ONLY,
     "recall_facts": RiskTier.READ_ONLY,
+    "daily_briefing": RiskTier.READ_ONLY,
     "web_search": RiskTier.APPROVAL_REQUIRED,
     "open_app": RiskTier.APPROVAL_REQUIRED,
     "open_application": RiskTier.APPROVAL_REQUIRED,

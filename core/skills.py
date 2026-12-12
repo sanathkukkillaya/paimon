@@ -13,13 +13,15 @@ become available like any built-in tool.
 from __future__ import annotations
 
 import importlib.util
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from tools import REGISTRY
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SKILLS_DIR = PROJECT_ROOT / "skills"
+_skills_override = os.getenv("PAIMON_SKILLS_DIR", "").strip()
+DEFAULT_SKILLS_DIR = Path(_skills_override).expanduser() if _skills_override else PROJECT_ROOT / "skills"
 
 # Modules in skills/ that are not skills.
 _SKIP_MODULES = {"__init__"}

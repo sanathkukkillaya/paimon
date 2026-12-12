@@ -63,9 +63,12 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 
 ### Stage 5: Local API and PWA-First Phone Access
 
-- Add loopback-only API first, with local token auth.
-- Add PWA access only after authentication, TLS/private transport, rate limits, audit logging, and realm indicators exist.
+- Keep the API loopback-only with per-realm bearer authentication.
+- Serve a same-origin installable PWA only when the realm explicitly enables it and uses token authentication.
+- Apply request rate limits and write metadata-only API audit records to that realm's audit path.
+- Keep phone requests on a private TLS reverse proxy/overlay that forwards to loopback; the built-in server does not provide TLS or bind to LAN interfaces.
 - Default phone topology is separate origin/credential per realm node.
+- Store the bearer token only for the active browser tab; never cache API responses in the service worker.
 - Messengers, if ever used, are personal-realm content-free notifications only; no approvals, secrets, or sensitive payloads.
 
 ### Stage 6: Optional External Workers and Challenger Spikes
@@ -92,15 +95,56 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 14 complete in code: console/orchestrator progress visibility now reports thinking, tool-specific work, tool completion/summarization, and console heartbeat messages during silent waits.
 - Slice 15 complete in code: console turns now run in an interruptible worker/main-thread wait pattern, and daily briefing requests use a direct deterministic briefing path instead of waiting for the model to choose the tool.
 - Slice 16 complete in code: `LLMManager` now retries empty reasoning-only responses with reasoning disabled hints and surfaces a visible error instead of returning silent blank text.
-- No default HTTP server startup, subprocess Paimon worker, process env override launcher, or PWA exists yet.
+- Slice 17 implemented: an opt-in per-realm subprocess worker loads realm dotenv/data/skills paths before runtime initialization, runs task and approval-resume operations in dedicated processes, and supports process-tree hard cancellation. A subprocess-backed realm API factory and task-cancel route are available; default entry points remain unchanged.
+- PWA and loopback HTTP startup are opt-in through `pwa_server.py`; no default server startup or private phone transport is configured.
 - Validation after slice 16 passed on `celestia-dev`: 102 tests OK.
+- Slice 17 local validation passed on `celestia-dev`: 122-test offline suite; actual temporary-realm child task; actual process-tree cancellation; approval suspension/resume and cancellation unit checks. Full LLM-backed lifecycle checks remain user-dependent. The earlier venv launcher `Access is denied` issue is not reproducible in this checkout.
+- Slice 18 implemented: the loopback server can serve the mobile PWA for explicitly opted-in realms; the API exposes realm identity, task listing, and pending approvals. The server applies per-peer request limits, body-size limits, security headers, and metadata-only audit logging.
+- Slice 18 local validation passed: 122-test Python suite; Node syntax checks; PWA manifest JSON; `git diff --check`. Browser-on-phone install/login/task/approval/cancel verification remains pending private transport and device setup.
+- Slice 19 implemented: desktop tray chat opens the same PWA task/approval UI; voice and wake-word submissions use its per-realm CLI worker. `paimon.pyw` selects personal realm settings when `.env.personal` exists.
+- Managed daily briefings use the deterministic read-only workflow without an LLM tool-selection turn, subject to the realm tool allowlist. Approval resume now reports `running` while the child completes, and the PWA automatically opens completed results.
+- Slice 19 local validation passed: shared desktop/PWA wiring, wake-word command result forwarding, approval resume, result/error display, cancellation, and daily-briefing checks are covered by the 122-test suite plus PWA JavaScript syntax checks. Real LLM and phone verification remain separate.
+
+### Celestia Follow-Up Hardening
+
+- Durable approvals persist `expires_at` (15-minute default for newly created requests); expired pending or approved calls cannot proceed. Legacy records without expiry remain readable. Approval API/PWA views expose expiry.
+- Approval consumption verifies persisted args plus `args_hash`, exact tool/args match, current policy, original per-task allowlist, current realm allowlist, and one-time status. Resume uses original `worker.input.allowed_tools`, intersected with construction/realm restrictions.
+- Subprocess termination, timeout, or malformed completion after an approval has been consumed moves the task to `NEEDS_ATTENTION`, never blind retry. Already-executed approvals require human disposition.
+- Wake-word commands return worker results to Celestia output; tray no longer discards them.
+- PWA result display includes failed, canceled, and needs-attention outcomes. Failed `worker.failed`/`worker.needs_attention` output is visible.
+- Local PWA startup honors private-transport and unrestricted-app realm settings without inventing transport. Non-loopback remains rejected. Token authentication remains mandatory.
+- `paimon.pyw` personal-realm startup clears inherited realm/provider settings before applying `.env.personal`, realm data, realm skills, and realm env overrides.
+
+### Slice 17 Details
+
+- Realm-scoped subprocess settings clear inherited realm-configurable environment values before loading the selected env file.
+- Managed subprocesses share only that realm's memory, ledger, approval, and skills paths.
+- Approval resume starts a fresh child and still consumes the exact approved tool call through the existing approval store.
+- Cancellation terminates the worker process tree on Windows and the worker process on other platforms.
+- The subprocess worker/API and task-cancel route are opt-in; legacy entry points and server startup are unchanged.
+- Next: validate this lifecycle, then start PWA/phone work with authentication, private transport/TLS, rate limits, audit logging, and visible realm identity.
+
+### Slice 18 Details
+
+- `ui/pwa/` contains the responsive installable shell, session-only token entry, task and approval views, task cancellation, manifest, app icon, and offline shell cache.
+- PWA assets are available only when `RealmConfig.pwa_enabled` is true; realm validation requires token authentication.
+- API routes expose the realm name, tasks, and pending approval details in addition to existing status/events/submit/decision/cancel routes.
+- API requests are limited per peer, capped at 1 MiB, and recorded to the realm's `audit.jsonl` without request bodies or credentials.
+- Built-in HTTP server remains loopback-only and does not implement TLS. A private HTTPS overlay/reverse proxy must be configured separately before phone access; non-loopback API binding is rejected unless the realm explicitly enables PWA and private transport, and the built-in server still refuses that bind.
+
+### Slice 19 Details
+
+- Desktop tray and phone browser share the same PWA for task and approval review. Desktop voice and wake-word submissions use the same authenticated API and subprocess CLI worker.
+- Managed daily briefing requests execute the existing deterministic read-only workflow directly, unless the realm tool allowlist explicitly excludes it.
+- Approved tasks transition back to `running` before resumed work starts. The PWA opens the task response after completed submission or approval.
+- Phone access still requires a separately configured private HTTPS transport; the built-in server remains loopback-only.
 
 ## Open Decisions
 
 - Always-on host topology and whether office runs on a separate OS user, machine, or VM.
 - Office egress policy and approved LLM endpoints.
 - Local API stack and authentication/pairing mechanism.
-- TLS termination or private-overlay approach for phone access.
+- TLS termination or private-overlay approach for phone access. An opt-in Tailscale Serve launcher (`scripts/start-phone-tailscale.ps1`) is included; tailnet HTTPS/MagicDNS/ACL setup, provider account readiness, and phone verification remain user-dependent.
 - Windows sandbox technology for code-executing workers.
 - Credential store choice.
 - Retention, redaction, backup cadence, and restore-test schedule.

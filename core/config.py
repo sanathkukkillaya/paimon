@@ -5,7 +5,20 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(ROOT / ".env")
+_managed_worker = os.getenv("PAIMON_MANAGED_WORKER") == "1"
+_env_file_value = os.getenv("PAIMON_ENV_FILE", "").strip()
+_env_file = Path(_env_file_value).expanduser() if _env_file_value else ROOT / ".env"
+_managed_data_dir = os.getenv("PAIMON_DATA_DIR", "") if _managed_worker else ""
+_managed_skills_dir = os.getenv("PAIMON_SKILLS_DIR", "") if _managed_worker else ""
+load_dotenv(_env_file, override=_managed_worker)
+if _managed_worker:
+    # Realm paths selected by the host are authoritative over dotenv defaults.
+    if _managed_data_dir:
+        os.environ["PAIMON_DATA_DIR"] = _managed_data_dir
+    if _managed_skills_dir:
+        os.environ["PAIMON_SKILLS_DIR"] = _managed_skills_dir
+    if _env_file_value:
+        os.environ["PAIMON_ENV_FILE"] = _env_file_value
 
 PROJECT_NAME = os.getenv("PROJECT_NAME", "PAIMON")
 

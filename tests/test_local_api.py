@@ -86,6 +86,27 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(status.body["task"]["task_id"], "task-1")
         self.assertTrue(events.body["events"])
 
+    def test_phone_views_identify_realm_list_tasks_and_pending_approvals(self):
+        api, managed = self.build_api(tool_call("web_search", query="blocked"), final("waiting"))
+        api.handle("POST", "/tasks", headers=self.auth(), body=json.dumps({"task_id": "task-1", "prompt": "search"}))
+
+        realm = api.handle("GET", "/realm", headers=self.auth())
+        tasks = api.handle("GET", "/tasks", headers=self.auth())
+        approvals = api.handle("GET", "/approvals", headers=self.auth())
+
+        self.assertEqual(realm.body["realm"], "personal")
+        self.assertEqual(tasks.body["tasks"][0]["task_id"], "task-1")
+        self.assertEqual(approvals.body["approvals"][0]["task_id"], "task-1")
+
+    def test_cancel_route_cancels_task(self):
+        api, managed = self.build_api(final("done"))
+        api.handle("POST", "/tasks", headers=self.auth(), body=json.dumps({"task_id": "task-1", "prompt": "hello"}))
+
+        response = api.handle("POST", "/tasks/task-1/cancel", headers=self.auth())
+
+        self.assertEqual(response.body["task"]["state"], "canceled")
+        self.assertEqual(managed.ledger.get_task("task-1").state, "canceled")
+
     def test_approval_decision_route_rejects_pending_call(self):
         api, managed = self.build_api(tool_call("web_search", query="blocked"), final("waiting"))
         api.handle(

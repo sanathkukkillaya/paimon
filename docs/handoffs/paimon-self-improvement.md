@@ -342,6 +342,90 @@ Files changed for this slice:
 - `docs/celestia-plan.md`
 - `docs/handoffs/paimon-self-improvement.md`
 
+## Completed Slice 17: Per-Realm Subprocess Lifecycle and Hard Cancellation
+
+Added an opt-in subprocess worker for managed realm tasks:
+
+- `core.subprocess_worker` prepares a realm-specific child environment and removes inherited realm-configurable settings before the selected `.env.<realm>` is loaded.
+- `PAIMON_DATA_DIR`, `PAIMON_ENV_FILE`, and `PAIMON_SKILLS_DIR` are set before the child imports PAIMON runtime modules.
+- Each task and approved-tool resume runs in a dedicated `paimon.py --celestia-worker` child process. Durable task and approval data stays in the selected realm paths.
+- The worker validates task realm identity, constrains request tool lists to the realm allowlist, exposes status/events, and supports hard cancellation of the process tree (`taskkill /T /F` on Windows).
+- Added opt-in subprocess worker/API factories and `POST /tasks/{id}/cancel`; default console/tray/wake entry points and server startup remain unchanged.
+- Trusted approval resume approves a pending request in the host adapter, then executes the exact approved call in a fresh realm-scoped child.
+
+Files changed:
+
+- `core/config.py`
+- `core/skills.py`
+- `core/subprocess_worker.py`
+- `core/realm_launcher.py`
+- `core/local_api.py`
+- `paimon.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
+Validation: the full unittest suite was attempted with `.\venv\Scripts\python.exe -m unittest discover -s tests -v`, but the venv launcher failed because its configured Python 3.14 executable under the user profile returned `Access is denied`. No other Python launcher was available on PATH. Lifecycle, realm isolation, approval resume, cancellation, and cancellation-race validation remain pending.
+
+## Implemented Slice 18: PWA and Phone Access Foundation
+
+Added a realm-gated mobile PWA and API support:
+
+- `ui/pwa/` provides a responsive installable interface for task submission, task status/results, cancellation, and trusted approval decisions.
+- The access token is kept in `sessionStorage` for the current tab; service-worker caching is limited to the static shell and never includes `/api/` responses.
+- PWA assets require `pwa_enabled` and token authentication. Local browser use on loopback does not require remote transport to be configured.
+- Added authenticated API views for realm identity, task lists, and pending approvals.
+- The loopback server applies configurable per-peer rate limiting, a 1 MiB body cap, browser security headers, and per-realm metadata-only audit logging. Request payloads and bearer tokens are not logged.
+- The built-in server still binds only to loopback and does not terminate TLS. Phone access requires a separately configured private HTTPS proxy/overlay; no provider or remote bind was selected.
+- `pwa_server.py --realm personal` reads `PAIMON_API_TOKEN` and PWA opt-in from `.env.personal`; `.env.example` now documents the per-realm settings. The screenshot’s direct `file://` route now shows the required launch command.
+- Local-only PWA use is allowed over loopback without claiming a remote private transport. Any phone connection still requires the separate HTTPS/private overlay path.
+
+Local setup:
+
+1. Copy `.env.example` to `.env.personal` and set `PAIMON_API_TOKEN` to a newly generated random token.
+2. Set `PAIMON_PWA_ENABLED=true` and keep `PAIMON_TOKEN_AUTH_ENABLED=true`.
+3. Run `.\venv\Scripts\python.exe .\pwa_server.py --realm personal`.
+4. Open `http://127.0.0.1:8765/` (do not open `ui/pwa/index.html` as a file) and enter the same token.
+
+Keep `PAIMON_PRIVATE_TRANSPORT_ENABLED=false` for local-only use. Set it true only after configuring the private HTTPS proxy/overlay for phone access.
+
+Files changed:
+
+- `core/local_api.py`
+- `core/local_server.py`
+- `core/realm_launcher.py`
+- `ui/pwa/index.html`
+- `ui/pwa/app.js`
+- `ui/pwa/styles.css`
+- `ui/pwa/manifest.webmanifest`
+- `ui/pwa/sw.js`
+- `ui/pwa/icon.svg`
+- `pwa_server.py`
+- `core/realm_environment.py`
+- `.env.example`
+- `core/config.py`
+- `celestia/realm.py`
+- `tests/test_realm.py`
+- `tests/test_local_api.py`
+- `tests/test_local_server.py`
+- `tests/test_subprocess_worker.py`
+- `docs/celestia-plan.md`
+- `docs/handoffs/paimon-self-improvement.md`
+
+Validation: the Python unittest suite has not passed. Earlier attempts could not access the configured venv interpreter. Two runtime defects were then found from user launch reports (worker status imports and HTTP header response handling) and fixed, but those fixes remain unverified by a test run. `node --check ui/pwa/app.js`, `node --check ui/pwa/sw.js`, manifest JSON parsing, and `git diff --check` passed.
+
+## Implemented Slice 19: Shared Desktop/PWA UI and Approval Resume
+
+- Desktop tray chat now opens the same PWA used by phone browsers; both use the per-realm local API and `paimon.py --celestia-worker` subprocess path.
+- Tray voice and wake-word submissions use the same task API. `paimon.pyw` selects `.env.personal` and personal realm data/skills paths before runtime import when that realm file exists.
+- Managed daily briefing requests execute the deterministic read-only workflow directly, subject to the realm tool allowlist.
+- Approval resume marks the task `running` before the approved action and final response are produced, so the PWA does not show a stale approval wait during continuation.
+- The PWA automatically opens the task response after a completed submission or approval.
+- Phone transport is still not configured; the built-in server remains loopback-only.
+
+Changed files include `core/workflows.py`, `core/worker_adapter.py`, `core/subprocess_worker.py`, `paimon.py`, `paimon.pyw`, `ui/pwa/app.js`, `ui/pwa_desktop.py`, `ui/tray.py`, and `core/wakeword.py`.
+
+Validation: no tests were run during this slice. Earlier validation for Slices 17–18 remains pending because the configured venv interpreter was inaccessible in that run.
+
 ## Decisions
 
 - Approval is intentionally not exposed through `tools.REGISTRY`.
@@ -367,28 +451,27 @@ Files changed for this slice:
 
 - Validation after slice 16 passed: 102 tests OK.
 - Configured LLM smoke check passed with `PAIMON configured works`.
-- Tray/chat UI has no proposal review controls yet.
-- Tray/chat now receives the same status callbacks, but it does not yet have a timed heartbeat like the console.
-- If a backend call is abandoned with `Ctrl+C`, the daemon request may still finish in the background; a future subprocess worker can provide hard cancellation.
+- Tray and PWA share the task and approval UI; shared live progress/heartbeat presentation still needs refinement.
+- Console `Ctrl+C` still only stops waiting on legacy in-process calls; managed subprocess tasks now have an explicit process-tree cancellation path.
 - Durable approval records, exact-call resume, task ledger, and approval task events exist.
 - A file-backed task/event ledger exists; no SQLite store yet.
-- A protocol-neutral worker adapter contract and minimal in-process Paimon adapter exist; no concrete Paimon subprocess worker exists yet.
-- Realm config validation and path-building host config exist; no subprocess launcher or pre-import env/skills override wiring exists yet.
-- An opt-in managed worker factory, token-auth local API router, and loopback HTTP wrapper exist; no default server startup, PWA, or phone transport exists yet.
-- Existing tray and wake-word paths still call `execute_turn` without a managed allowlist.
+- A protocol-neutral worker adapter contract, in-process adapter, and opt-in subprocess adapter exist; subprocess lifecycle has not yet been validated.
+- Realm env/data/skills overrides are applied in subprocesses; legacy entry points continue using their existing defaults.
+- An opt-in managed worker factory, token-auth local API router, and loopback server with a realm-gated PWA exist; no default server startup or private phone transport is configured.
+- Desktop tray and wake-word task execution uses the realm-managed worker; legacy console runs retain their existing default policy behavior.
 - Risk tiers force approval only in managed runs with an approval store.
 - External products/protocols remain unverified.
 
-## Next Exact Milestone for OpenCode
+## Next Exact Milestone: Validate and Connect a Phone
 
-Add the next safe subprocess-launcher foundation:
+The PWA foundation is implemented. Next:
 
-1. Add an opt-in subprocess launcher plan or module that can prepare per-realm environment variables before importing Paimon runtime modules.
-2. Keep it dry-run/testable first; do not make default console/tray/wake paths use it yet.
-3. Ensure skills directory, data directory, and env file choices remain per-realm.
-4. Add tests around generated environment, command arguments, and unsafe config rejection without starting a long-running worker.
-5. Run `python -m unittest discover -s tests -v`.
+1. Validate Slices 17–19, especially approval continuation and the shared desktop/PWA paths.
+2. Confirm daily briefing, task completion display, approval continuation, and cancellation through the local server.
+3. Choose and configure a private transport/TLS path to the loopback server; keep one origin and credential per realm node.
+4. Enable PWA on one chosen realm, launch the opt-in local server, and verify install/login/task/approval/cancel flows from a phone.
+5. Keep direct LAN binding and server auto-start disabled.
 
 ## OpenCode Continuation Prompt
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Treat the completed fact-proposal, per-run allowlist, file-backed approval seam, trusted exact-call resume, file-backed ledger, task-linked approvals, worker adapter contract, realm config validation, minimal in-process Paimon worker adapter, opt-in managed worker factory, token-auth local API router, opt-in loopback HTTP wrapper, opt-in realm host config builder, console progress/interruptibility, direct briefing path, and reasoning-model compatibility hardening as validated existing work. Implement a dry-run subprocess launcher foundation next, with tests and handoff update.
+Continue in `D:\Sandbox\skukkillaya-paimon` on branch `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this handoff. Preserve unrelated work; do not reset or clean. Slices 17–19 implement per-realm subprocess lifecycle/hard cancellation, the realm-gated PWA/API, and a shared desktop/PWA interface over the CLI worker. Validate daily briefing, approval continuation, result display, and cancellation, then configure a private TLS/overlay path and verify phone install/login/task/approval/cancel flows. The built-in server remains loopback-only and does not provide TLS.

@@ -36,6 +36,9 @@ def build_realm_host_config(
     allowed_apps_unrestricted: bool = False,
     api_bind_host: str = "127.0.0.1",
     api_port: int = 0,
+    pwa_enabled: bool = False,
+    token_auth_enabled: bool = True,
+    private_transport_enabled: bool = False,
 ) -> RealmHostConfig:
     root = Path(root)
     name = str(realm_name).strip().lower()
@@ -48,6 +51,9 @@ def build_realm_host_config(
         skills_dir=skills_dir,
         allowed_apps_unrestricted=allowed_apps_unrestricted,
         api_bind_host=api_bind_host,
+        pwa_enabled=pwa_enabled,
+        token_auth_enabled=token_auth_enabled,
+        private_transport_enabled=private_transport_enabled,
     )
     validate_realm_config(realm)
     token = str(api_token or "").strip()
@@ -88,4 +94,17 @@ def build_managed_realm_worker(config: RealmHostConfig, llm=None) -> ManagedPaim
 
 def build_local_realm_api(config: RealmHostConfig, llm=None) -> LocalPaimonApi:
     managed = build_managed_realm_worker(config, llm=llm)
-    return LocalPaimonApi(managed.worker, token=config.api_token)
+    return LocalPaimonApi(managed.worker, token=config.api_token, realm_config=config.realm)
+
+
+def build_subprocess_realm_worker(config: RealmHostConfig, **options):
+    """Build an opt-in per-realm subprocess worker; legacy entry points are untouched."""
+    from core.subprocess_worker import SubprocessPaimonWorkerAdapter
+
+    validate_realm_hosts([config])
+    return SubprocessPaimonWorkerAdapter(config, **options)
+
+
+def build_subprocess_realm_api(config: RealmHostConfig, **options) -> LocalPaimonApi:
+    worker = build_subprocess_realm_worker(config, **options)
+    return LocalPaimonApi(worker, token=config.api_token, realm_config=config.realm)

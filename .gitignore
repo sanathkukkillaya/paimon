@@ -7,13 +7,17 @@ __pycache__/
 
 # Secrets & local config
 .env
+.env.*
+!.env.example
 
 # Runtime data
 data/*.json
 data/*.log
+data/realms/
 data/screenshots/*
 !data/screenshots/.gitkeep
 !data/.gitkeep
+skills/realms/
 
 # Multi-agent review artifacts
 .agent-reviews/

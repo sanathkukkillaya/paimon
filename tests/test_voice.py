@@ -150,6 +150,32 @@ class WakeWordTests(unittest.TestCase):
         self.assertEqual(svc._matches_wake_word("nothing relevant here"), (False, ""))
         self.assertEqual(svc._matches_wake_word(""), (False, ""))
 
+    def test_on_command_receives_managed_worker_result(self):
+        from core.wakeword import WakeWordService
+
+        spoken = []
+        posted = []
+        svc = WakeWordService.__new__(WakeWordService)
+        svc.on_user_message = None
+        svc.on_assistant_message = lambda msg, is_error=False: posted.append((msg, is_error))
+        svc.on_command = lambda _command: {"state": "complete", "message": "finished"}
+        svc.tts = type("TTS", (), {"speak": lambda _self, text: spoken.append(text)})()
+
+        svc._process_command("run this")
+
+        self.assertEqual(posted, [("finished", False)])
+        self.assertEqual(spoken, ["finished"])
+
+    def test_tray_wake_command_returns_worker_result_instead_of_none(self):
+        from ui.tray import PaimonTrayApp
+
+        app = PaimonTrayApp.__new__(PaimonTrayApp)
+        app.chat_window = type("Chat", (), {"submit_task": lambda _self, _prompt: {"state": "complete", "message": "done"}})()
+
+        result = app._handle_wake_command("run this")
+
+        self.assertEqual(result, {"state": "complete", "message": "done"})
+
 
 if __name__ == "__main__":
     unittest.main()

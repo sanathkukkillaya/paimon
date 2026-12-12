@@ -55,15 +55,21 @@ class RealmConfigTests(unittest.TestCase):
         with self.assertRaises(RealmValidationError):
             validate_realm_config(config)
 
-    def test_pwa_requires_auth_and_private_transport(self):
+    def test_pwa_requires_auth_and_non_loopback_requires_private_transport(self):
         missing_auth = RealmConfig(pwa_enabled=True, token_auth_enabled=False, private_transport_enabled=True)
-        missing_transport = RealmConfig(pwa_enabled=True, token_auth_enabled=True, private_transport_enabled=False)
-        ready = RealmConfig(pwa_enabled=True, token_auth_enabled=True, private_transport_enabled=True)
+        local_pwa = RealmConfig(pwa_enabled=True, token_auth_enabled=True, private_transport_enabled=False)
+        remote_without_transport = RealmConfig(
+            pwa_enabled=True, token_auth_enabled=True, private_transport_enabled=False, api_bind_host="0.0.0.0"
+        )
+        ready = RealmConfig(
+            pwa_enabled=True, token_auth_enabled=True, private_transport_enabled=True, api_bind_host="0.0.0.0"
+        )
 
         with self.assertRaises(RealmValidationError):
             validate_realm_config(missing_auth)
         with self.assertRaises(RealmValidationError):
-            validate_realm_config(missing_transport)
+            validate_realm_config(remote_without_transport)
+        self.assertIs(validate_realm_config(local_pwa), local_pwa)
         self.assertIs(validate_realm_config(ready), ready)
 
 

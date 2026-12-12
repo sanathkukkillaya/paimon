@@ -1,0 +1,238 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const session = { token: sessionStorage.getItem("paimon-token") || "", realm: "", activeTask: "", busy: false, taskStates: new Map() };
+const terminal = new Set(["complete", "failed", "canceled", "needs_attention"]);
+
+function api(path, options = {}) {
+  return fetch(`/api${path}`, {
+    ...options,
+    headers: { "Authorization": `Bearer ${session.token}`, ...(options.body ? { "Content-Type": "application/json" } : {}), ...(options.headers || {}) },
+    cache: "no-store",
+  }).then(async (response) => {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+    return data;
+  });
+}
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function newTaskId() {
+  // `crypto.randomUUID()` requires a secure browser context. Keep an
+  // explicitly insecure LAN test mode working without weakening production TLS.
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function lock(message = "") {
+  session.token = "";
+  sessionStorage.removeItem("paimon-token");
+  $("app").hidden = true;
+  $("login").hidden = false;
+  $("logout").hidden = true;
+  $("login-error").textContent = message;
+}
+
+async function connect(token) {
+  session.token = token.trim();
+  const result = await api("/realm");
+  session.realm = result.realm;
+  sessionStorage.setItem("paimon-token", session.token);
+  $("realm-label").textContent = `${session.realm} realm`;
+  $("login").hidden = true;
+  $("app").hidden = false;
+  $("logout").hidden = false;
+  await refreshAll();
+}
+
+function renderTasks(tasks) {
+  const root = $("tasks");
+  root.replaceChildren();
+  if (!tasks.length) root.append(element("p", "empty", "No tasks yet."));
+  for (const task of [...tasks].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 30)) {
+    const card = element("article", "task");
+    card.dataset.taskId = task.task_id;
+    const top = element("div", "task-top");
+    top.append(element("h3", "", task.title || task.task_id), element("span", `state ${task.state}`, task.state.replaceAll("_", " ")));
+    card.append(top, element("p", "", `${task.realm} · ${new Date(task.updated_at).toLocaleString()}`));
+    if (task.state === "running") {
+      const cancel = element("button", "danger", "Cancel task");
+      cancel.type = "button";
+      cancel.addEventListener("click", () => cancelTask(task.task_id));
+      card.append(cancel);
+    }
+    card.addEventListener("click", (event) => {
+      if (event.target.closest("button")) return;
+      showTaskResult(task.task_id, card, true);
+    });
+    root.append(card);
+  }
+}
+
+async function showTaskResult(taskId, card, toggle = false) {
+  const existing = card.querySelector(".result");
+  if (existing) { if (toggle) existing.remove(); return; }
+  try {
+    const data = await api(`/tasks/${encodeURIComponent(taskId)}/events`);
+    const completed = data.events.filter((event) => event.type === "worker.completed" && event.payload && event.payload.message).at(-1);
+    const failed = data.events.filter((event) => ["worker.failed", "worker.needs_attention", "worker.approval_failed"].includes(event.type)).at(-1);
+    const canceled = data.events.filter((event) => event.type === "worker.canceled").at(-1);
+    let output = "No completed response yet.";
+    if (completed) output = completed.payload.message;
+    else if (failed) output = `Error: ${failed.payload?.error || failed.payload?.message || "Paimon could not complete this task."}`;
+    else if (canceled) output = "Task canceled.";
+    card.append(element("p", "result", output));
+  } catch (error) { if (error.message === "unauthorized") lock(error.message); }
+}
+
+function renderApprovals(items) {
+  const root = $("approvals");
+  root.replaceChildren();
+  $("approval-count").textContent = String(items.length);
+  if (!items.length) root.append(element("p", "empty", "No pending approvals."));
+  for (const item of items) {
+    const card = element("article", "approval");
+    card.append(element("h3", "", item.summary || `${item.tool} needs approval`));
+    const detail = element("p", "", `${item.risk} · ${item.tool} · task ${item.task_id || "unknown"}`);
+    card.append(detail);
+    if (item.expires_at) {
+      const expiry = new Date(item.expires_at);
+      const expiryText = Number.isNaN(expiry.getTime()) ? item.expires_at : expiry.toLocaleString();
+      card.append(element("p", "muted", `Expires ${expiryText}`));
+    }
+    const actions = element("div", "approval-actions");
+    for (const [label, approved, style] of [["Approve", true, "primary"], ["Reject", false, "danger"]]) {
+      const button = element("button", style, label);
+      button.type = "button";
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          const result = await api(`/approvals/${encodeURIComponent(item.approval_id)}`, { method: "POST", body: JSON.stringify({ task_id: item.task_id, approved }) });
+          await refreshAll();
+          if (result.task && ["complete", "failed", "needs_attention"].includes(result.task.state)) {
+            const taskCard = [...$("tasks").children].find((node) => node.dataset.taskId === item.task_id);
+            if (taskCard) await showTaskResult(item.task_id, taskCard);
+          }
+        } catch (error) {
+          if (error.message === "unauthorized") lock(error.message);
+          else { $("task-error").textContent = error.message; button.disabled = false; }
+        }
+      });
+      actions.append(button);
+    }
+    card.append(actions);
+    root.append(card);
+  }
+}
+
+async function refreshAll() {
+  try {
+    const [tasks, approvals] = await Promise.all([api("/tasks"), api("/approvals")]);
+    const taskItems = tasks.tasks || [];
+    const completedNow = taskItems.filter((task) =>
+      task.state === "complete" && session.taskStates.get(task.task_id) !== "complete");
+    for (const task of taskItems) session.taskStates.set(task.task_id, task.state);
+    renderTasks(taskItems);
+    renderApprovals(approvals.approvals || []);
+    if (completedNow.length) {
+      const latest = completedNow.sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+      const card = [...$("tasks").children].find((node) => node.dataset.taskId === latest.task_id);
+      if (card) await showTaskResult(latest.task_id, card);
+    }
+    $("connection").textContent = "Connected";
+    $("connection").className = "status-pill online";
+    $("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    if (session.activeTask) await refreshActive();
+  } catch (error) {
+    $("connection").textContent = "Offline";
+    $("connection").className = "status-pill offline";
+    if (error.message === "unauthorized") lock("Access token expired or invalid. Enter it again.");
+  }
+}
+
+async function refreshActive() {
+  if (!session.activeTask) return;
+  try {
+    const data = await api(`/tasks/${encodeURIComponent(session.activeTask)}`);
+    const task = data.task;
+    $("active-state").textContent = `Task state: ${task.state}${task.message ? ` · ${task.message}` : ""}`;
+    if (terminal.has(task.state) || task.state === "waiting_approval") {
+      session.activeTask = "";
+      $("active-card").hidden = true;
+      await refreshAll();
+    }
+  } catch (_) { /* The next refresh will report connection state. */ }
+}
+
+async function cancelTask(taskId) {
+  try {
+    await api(`/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" });
+    if (session.activeTask === taskId) session.activeTask = "";
+    $("active-card").hidden = true;
+    await refreshAll();
+  } catch (error) { $("task-error").textContent = error.message; }
+}
+
+if (location.protocol === "file:") {
+  $("login-error").textContent = "Open Paimon through its local server, not this file. Start it with: .\\venv\\Scripts\\python.exe .\\pwa_server.py --realm personal";
+} else {
+$("file-instructions").hidden = true;
+$("login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("login-error").textContent = "";
+  try { await connect($("token").value); $("token").value = ""; }
+  catch (error) { lock(error.message); }
+});
+
+$("logout").addEventListener("click", () => lock());
+$("refresh").addEventListener("click", refreshAll);
+$("cancel-task").addEventListener("click", () => cancelTask(session.activeTask));
+$("task-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (session.busy) return;
+  const prompt = $("prompt").value.trim();
+  if (!prompt) return;
+  const taskId = newTaskId();
+  session.activeTask = taskId;
+  session.busy = true;
+  $("task-error").textContent = "";
+  $("active-title").textContent = prompt.slice(0, 100);
+  $("active-state").textContent = "Starting task…";
+  $("active-card").hidden = false;
+  $("task-form").querySelector("button").disabled = true;
+  try {
+    const result = await api("/tasks", { method: "POST", body: JSON.stringify({ task_id: taskId, prompt, realm: session.realm }) });
+    $("active-state").textContent = `Task state: ${result.task.state}${result.task.message ? ` · ${result.task.message}` : ""}`;
+    $("prompt").value = "";
+    await refreshAll();
+    if (["complete", "failed", "needs_attention"].includes(result.task.state)) {
+      const taskCard = [...$("tasks").children].find((node) => node.dataset.taskId === taskId);
+      if (taskCard) await showTaskResult(taskId, taskCard);
+    }
+  } catch (error) {
+    $("task-error").textContent = error.message;
+    session.activeTask = "";
+    $("active-card").hidden = true;
+    if (error.message === "unauthorized") lock("Access token expired or invalid. Enter it again.");
+  } finally {
+    session.busy = false;
+    $("task-form").querySelector("button").disabled = false;
+  }
+});
+
+if (window.isSecureContext && "serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if (session.token) connect(session.token).catch((error) => lock(error.message));
+setInterval(() => { if (session.token) refreshAll(); }, 5000);
+}

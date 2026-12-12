@@ -1,0 +1,31 @@
+"""Stdlib-only helpers for preventing parent settings leaking between realms."""
+from __future__ import annotations
+
+import os
+
+
+REALM_CONFIG_KEYS = frozenset({
+    "PROJECT_NAME", "LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "LLM_TEMPERATURE",
+    "LLM_MAX_TOKENS", "LLM_REASONING_EFFORT", "CREATOR_NAME", "PERSONALITY",
+    "MAX_TOOL_STEPS", "HISTORY_MESSAGES", "ALLOWED_APPS", "STT_BACKEND", "STT_BASE_URL",
+    "STT_API_KEY", "STT_MODEL", "STT_LANGUAGE", "GROQ_API_KEY", "LOCAL_WHISPER_MODEL",
+    "LOCAL_WHISPER_DEVICE", "LOCAL_WHISPER_COMPUTE", "LOCAL_WHISPER_DIR", "VOICE_SAMPLE_RATE",
+    "VOICE_DEVICE", "VOICE_LANGUAGE", "VOICE_PROMPT", "VOICE_MIN_PEAK", "TTS_BACKEND",
+    "TTS_RATE", "TTS_VOICE", "TTS_MAX_CHARS", "TTS_ENABLED", "WAKE_PHRASE",
+    "WAKE_CHECK_DURATION", "WAKE_ENERGY_THRESHOLD", "PAIMON_API_TOKEN",
+    "PAIMON_PWA_ENABLED", "PAIMON_TOKEN_AUTH_ENABLED", "PAIMON_PRIVATE_TRANSPORT_ENABLED",
+    "PAIMON_API_PORT", "PAIMON_DATA_DIR", "PAIMON_SKILLS_DIR",
+    "PAIMON_ENV_FILE",
+})
+
+
+def clear_realm_settings(environment: dict[str, str]) -> dict[str, str]:
+    """Copy an environment while removing values owned by a realm env file."""
+    clean = dict(environment)
+    for key in REALM_CONFIG_KEYS:
+        clean.pop(key, None)
+    return clean
+
+
+def current_clean_environment() -> dict[str, str]:
+    return clear_realm_settings(os.environ)

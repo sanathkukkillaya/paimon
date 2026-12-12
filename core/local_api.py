@@ -6,6 +6,7 @@ framework-free request router that a future loopback HTTP server can call.
 from __future__ import annotations
 
 import json
+import hmac
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -25,12 +26,13 @@ class ApiResponse:
 class LocalPaimonApi:
     """Token-auth API router for a supplied managed worker."""
 
-    def __init__(self, worker: PaimonWorkerAdapter, token: str):
+    def __init__(self, worker: PaimonWorkerAdapter, token: str, realm_config=None):
         token = str(token or "").strip()
         if not token:
             raise ValueError("local API token cannot be empty")
         self.worker = worker
         self.token = token
+        self.realm_config = realm_config
 
     def handle(self, method: str, path: str, headers: dict | None = None, body: str | bytes = "") -> ApiResponse:
         if not self._authorized(headers or {}):
@@ -40,6 +42,31 @@ class LocalPaimonApi:
         parts = [part for part in urlparse(str(path or "")).path.split("/") if part]
 
         try:
+            if method == "GET" and parts == ["realm"]:
+                realm = self.realm_config or getattr(getattr(self.worker, "config", None), "realm", None)
+                realm_name = getattr(realm, "name", None) or getattr(self.worker, "default_realm", "personal")
+                return ApiResponse(200, {"realm": str(realm_name)})
+            if method == "GET" and parts == ["tasks"]:
+                ledger = getattr(self.worker, "ledger", None)
+                if ledger is None:
+                    ledger = getattr(getattr(self.worker, "orchestrator", None), "ledger", None)
+                tasks = ledger.list_tasks() if ledger is not None else []
+                return ApiResponse(200, {"tasks": [
+                    {"task_id": task.id, "title": task.title, "realm": task.realm,
+                     "state": task.state, "updated_at": task.updated_at}
+                    for task in tasks
+                ]})
+            if method == "GET" and parts == ["approvals"]:
+                store = getattr(self.worker, "approvals", None)
+                if store is None:
+                    store = getattr(getattr(self.worker, "orchestrator", None), "approval_store", None)
+                pending = store.list(status="pending") if store is not None else []
+                return ApiResponse(200, {"approvals": [
+                    {"approval_id": item.id, "task_id": item.task_id, "tool": item.tool,
+                     "args": item.args, "summary": item.summary, "risk": item.risk,
+                     "created_at": item.created_at, "expires_at": item.expires_at}
+                    for item in pending
+                ]})
             if method == "POST" and parts == ["tasks"]:
                 return self._submit_task(self._json_body(body))
             if method == "GET" and len(parts) == 2 and parts[0] == "tasks":
@@ -55,6 +82,8 @@ class LocalPaimonApi:
                         ]
                     },
                 )
+            if method == "POST" and len(parts) == 3 and parts[0] == "tasks" and parts[2] == "cancel":
+                return ApiResponse(200, {"task": self._result_dict(self.worker.cancel(parts[1]))})
             if method == "POST" and len(parts) == 2 and parts[0] == "approvals":
                 return self._resume_approval(parts[1], self._json_body(body))
         except ValueError as exc:
@@ -65,7 +94,9 @@ class LocalPaimonApi:
     def _authorized(self, headers: dict) -> bool:
         for key, value in headers.items():
             if str(key).lower() == "authorization":
-                return str(value).strip() == f"Bearer {self.token}"
+                presented = str(value).strip().encode("utf-8")
+                expected = f"Bearer {self.token}".encode("utf-8")
+                return hmac.compare_digest(presented, expected)
         return False
 
     @staticmethod

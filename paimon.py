@@ -35,6 +35,7 @@ from core import config
 from core.llm import LLMManager
 from core.memory import Memory
 from core.orchestrator import Orchestrator
+from core.workflows import is_daily_briefing_request as _is_daily_briefing_request, run_daily_briefing
 from core.tts import TTS
 from core.voice import VoiceInput, speak as voice_speak
 from core.wakeword import WakeWordService
@@ -188,20 +189,13 @@ def show_tool(name: str, args: dict, result: str) -> None:
 
 
 def is_daily_briefing_request(text: str) -> bool:
-    normalized = " ".join(str(text or "").lower().strip().split())
-    return bool(
-        normalized
-        and "briefing" in normalized
-        and any(word in normalized for word in ("daily", "morning", "today", "status"))
-    )
+    return _is_daily_briefing_request(text)
 
 
 def run_direct_briefing(memory: Memory, tts: TTS | None = None, speak_replies: bool = False) -> None:
     print("[System: building your daily briefing directly...]")
     try:
-        from skills.briefing import daily_briefing
-
-        response = daily_briefing()
+        response = run_daily_briefing()
     except Exception as exc:  # noqa: BLE001
         response = f"Error: daily briefing failed: {exc}"
 
@@ -321,6 +315,7 @@ def parse_args(argv=None):
                         help="Push-to-talk voice input and spoken replies in console mode.")
     parser.add_argument("--fg", "--foreground", action="store_true",
                         help="Keep UI attached to this terminal instead of launching in background.")
+    parser.add_argument("--celestia-worker", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
 
@@ -335,6 +330,9 @@ def _reconfigure_utf8() -> None:
 def main(argv=None) -> int:
     args = parse_args(argv)
     _reconfigure_utf8()
+
+    if args.celestia_worker:
+        return _run_celestia_worker()
 
     try:
         if args.tray or args.chat:
@@ -573,6 +571,52 @@ def main(argv=None) -> int:
         return 1
 
     return 0
+
+
+def _run_celestia_worker() -> int:
+    """Execute one private JSON request in this realm-scoped child process."""
+    try:
+        request = __import__("json").load(sys.stdin)
+        from celestia.realm import RealmConfig
+        from core.managed_worker import build_managed_worker
+
+        rc = request["realm_config"]
+        realm = str(rc["name"])
+        realm_config = RealmConfig(
+            name=realm, env_file=rc["env_file"], data_dir=rc["data_dir"], skills_dir=rc["skills_dir"],
+            allowed_apps_unrestricted=bool(rc.get("allowed_apps_unrestricted", False)),
+            api_bind_host=str(rc.get("api_bind_host", "127.0.0.1")),
+            pwa_enabled=bool(rc.get("pwa_enabled", False)),
+            token_auth_enabled=bool(rc.get("token_auth_enabled", True)),
+            private_transport_enabled=bool(rc.get("private_transport_enabled", False)),
+        )
+        data = request.get("request", {})
+        managed = build_managed_worker(
+            memory_dir=rc["memory_dir"], ledger_path=rc["ledger_path"], approvals_path=rc["approvals_path"],
+            realm=realm, allowed_tools=data.get("allowed_tools"), realm_config=realm_config,
+        )
+        if request.get("operation") == "submit":
+            from celestia.worker import WorkerRequest
+
+            result = managed.worker.submit(WorkerRequest(
+                task_id=str(data["task_id"]), prompt=str(data["prompt"]), realm=realm,
+                idempotency_key=data.get("idempotency_key"),
+                allowed_tools=tuple(data["allowed_tools"]) if data.get("allowed_tools") is not None else None,
+                metadata=dict(data.get("metadata") or {}),
+            ))
+        elif request.get("operation") == "resume":
+            from celestia.worker import ApprovalResume
+
+            result = managed.worker.resume_approval(ApprovalResume(
+                task_id=str(request["task_id"]), approval_id=str(request["approval_id"]), approved=True,
+            ))
+        else:
+            raise ValueError("unknown worker operation")
+        print(__import__("json").dumps({"state": result.state, "message": result.message}, ensure_ascii=False), flush=True)
+        return 0
+    except Exception as exc:  # noqa: BLE001 - serialized to the supervising host
+        print(__import__("json").dumps({"state": "failed", "message": str(exc)}, ensure_ascii=False), flush=True)
+        return 1
 
 
 if __name__ == "__main__":

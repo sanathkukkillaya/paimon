@@ -203,6 +203,35 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(len(store.list(status=PENDING)), 1)
 
+    def test_approval_expiry_is_persisted_and_enforced(self):
+        _, _, store = self.make_managed()
+        request = store.create_pending("current_time", {}, orch_risk(), expiry_seconds=-1)
+
+        self.assertTrue(request.expires_at)
+        ok, message = store.approve(request.id)
+
+        self.assertFalse(ok)
+        self.assertIn("expired", message)
+        self.assertEqual(store.get(request.id).status, PENDING)
+        ok, _, message = store.consume_approved(request.id, "current_time", {})
+        self.assertFalse(ok)
+        self.assertIn("not approved", message)
+
+    def test_approved_expiry_blocks_consumption(self):
+        _, _, store = self.make_managed()
+        request = store.create_pending("current_time", {}, orch_risk(), expiry_seconds=60)
+        ok, msg = store.approve(request.id)
+        self.assertTrue(ok, msg)
+        proposals_path = Path(store.path)
+        records = json.loads(proposals_path.read_text(encoding="utf-8"))
+        records[0]["expires_at"] = "2000-01-01T00:00:00+00:00"
+        proposals_path.write_text(json.dumps(records), encoding="utf-8")
+
+        ok, _, message = store.consume_approved(request.id, "current_time", {})
+
+        self.assertFalse(ok)
+        self.assertIn("expired", message)
+
     def test_approval_store_approve_and_reject(self):
         _, _, store = self.make_managed()
         approve_request = store.create_pending("web_search", {"query": "yes"}, orch_risk(), "yes")
