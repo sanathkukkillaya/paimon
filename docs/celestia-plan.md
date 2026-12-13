@@ -141,11 +141,14 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 
 ## Open Decisions
 
-- Always-on host topology and whether office runs on a separate OS user, machine, or VM.
 - Office egress policy and approved LLM endpoints.
 - Local API stack and authentication/pairing mechanism.
-- TLS termination or private-overlay approach for phone access. An opt-in Tailscale Serve launcher (`scripts/start-phone-tailscale.ps1`) is included; tailnet HTTPS/MagicDNS/ACL setup, provider account readiness, and phone verification remain user-dependent.
 - Windows sandbox technology for code-executing workers.
 - Credential store choice.
 - Retention, redaction, backup cadence, and restore-test schedule.
 - Whether to authorize any OpenJarvis spike, and under which timebox.
+
+## Decided (resolved)
+
+- **Always-on host topology**: Office desktop is the always-on host for the office realm; personal laptop runs the personal realm on-demand. Office desktop also runs Ollama (`gemma4:12b`) for LLM inference used by both realms. Personal laptop LLM calls route to office Ollama over Cloudflare Tunnel. This topology is not set in code — it is a deployment choice documented here. Revisit if office desktop availability becomes a constraint.
+- **TLS termination / private-overlay for phone access**: Cloudflare Tunnel (`cloudflared tunnel --url`) is used for phone access to both realms. Tailscale Serve (`scripts/start-phone-tailscale.ps1`) is included as an alternative but is deferred. The built-in PWA server remains loopback-only; Cloudflare Tunnel provides the public HTTPS edge. Phone access has been verified for the office realm and is expected to work for the personal realm.
