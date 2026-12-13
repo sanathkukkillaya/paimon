@@ -177,8 +177,8 @@ while ([DateTime]::UtcNow -lt $deadline) {
     if (-not $CfProc.HasExited) {
         try {
             $log = Get-Content -LiteralPath $TunnelLogPath -ErrorAction SilentlyContinue | Out-String
-            if ($log -match "https://[a-zA-Z0-9-]+\.cloudflare\.com") {
-                $tunnelUrl = ([regex]::Match($log, "https://[a-zA-Z0-9-]+\.cloudflare\.com")).Value
+            if ($log -match "https://[a-zA-Z0-9-]+\.trycloudflare\.com") {
+                $tunnelUrl = ([regex]::Match($log, "https://[a-zA-Z0-9-]+\.trycloudflare\.com")).Value
                 break
             }
         } catch {}

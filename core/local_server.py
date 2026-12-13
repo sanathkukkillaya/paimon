@@ -77,6 +77,16 @@ def _request_peer(headers: dict, client_address) -> str:
                 if tailscale_user:
                     return f"tailscale:{tailscale_user[:256]}"
                 break
+        # Cloudflare sets CF-Connecting-IP itself and overwrites any client
+        # copy, so it is the trustworthy peer identity behind the tunnel.
+        # X-Forwarded-For is client-controlled at its first entry and must not
+        # be used to scope rate limits through Cloudflare.
+        for key, value in headers.items():
+            if str(key).lower() == "cf-connecting-ip":
+                cf_peer = str(value or "").strip()
+                if cf_peer:
+                    return f"cloudflare:{cf_peer[:256]}"
+                break
         for key, value in headers.items():
             if str(key).lower() == "x-forwarded-for":
                 forwarded_peer = str(value or "").split(",")[0].strip()

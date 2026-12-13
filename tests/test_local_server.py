@@ -70,6 +70,25 @@ class LocalServerTests(unittest.TestCase):
             "192.168.1.5",
         )
 
+    def test_cloudflare_connecting_ip_keys_rate_limits_and_wins_over_forwarded_for(self):
+        self.assertEqual(
+            _request_peer({"CF-Connecting-IP": "203.0.113.42"}, ("127.0.0.1", 1234)),
+            "cloudflare:203.0.113.42",
+        )
+        # Cloudflare's own header takes precedence over spoofable X-Forwarded-For.
+        self.assertEqual(
+            _request_peer(
+                {"CF-Connecting-IP": "203.0.113.42", "X-Forwarded-For": "1.2.3.4"},
+                ("127.0.0.1", 1234),
+            ),
+            "cloudflare:203.0.113.42",
+        )
+        # Untrusted from outside the loopback tunnel.
+        self.assertEqual(
+            _request_peer({"CF-Connecting-IP": "203.0.113.42"}, ("192.168.1.5", 1234)),
+            "192.168.1.5",
+        )
+
     def test_dispatch_http_routes_to_local_api(self):
         status, payload = dispatch_http(
             self.build_api(),
