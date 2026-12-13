@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from celestia.approvals import PENDING  # noqa: E402
 from core.local_api import LocalPaimonApi  # noqa: E402
 from core.managed_worker import build_managed_worker  # noqa: E402
+from celestia.realm import RealmConfig, RealmLink  # noqa: E402
 
 
 class FakeLLM:
@@ -38,14 +39,14 @@ class LocalApiTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def build_api(self, *replies):
+    def build_api(self, *replies, realm_config=None):
         managed = build_managed_worker(
             memory_dir=self.root / "memory",
             ledger_path=self.root / "ledger.json",
             approvals_path=self.root / "approvals.json",
             llm=FakeLLM(replies),
         )
-        return LocalPaimonApi(managed.worker, token="secret"), managed
+        return LocalPaimonApi(managed.worker, token="secret", realm_config=realm_config), managed
 
     def auth(self):
         return {"Authorization": "Bearer secret"}
@@ -97,6 +98,33 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(realm.body["realm"], "personal")
         self.assertEqual(tasks.body["tasks"][0]["task_id"], "task-1")
         self.assertEqual(approvals.body["approvals"][0]["task_id"], "task-1")
+
+    def test_realm_view_returns_identity_links_and_notice_only_after_auth(self):
+        config = RealmConfig(
+            name="office", label="Office Work", color="#b3261e",
+            links=(RealmLink("personal", "https://personal.example/"),),
+            notice="This realm runs on office infrastructure.",
+        )
+        api, _ = self.build_api(final("unused"), realm_config=config)
+
+        denied = api.handle("GET", "/realm", headers={})
+        result = api.handle("GET", "/realm", headers=self.auth())
+
+        self.assertEqual(denied.status, 401)
+        self.assertEqual(result.body, {
+            "realm": "office", "label": "Office Work", "color": "#b3261e",
+            "links": [{"name": "personal", "url": "https://personal.example/"}],
+            "notice": "This realm runs on office infrastructure.",
+        })
+
+    def test_default_realm_identity_has_safe_defaults(self):
+        api, _ = self.build_api(final("unused"))
+        result = api.handle("GET", "/realm", headers=self.auth())
+        self.assertEqual(result.body["realm"], "personal")
+        self.assertEqual(result.body["label"], "personal")
+        self.assertEqual(result.body["color"], "#1f5fbf")
+        self.assertEqual(result.body["links"], [])
+        self.assertEqual(result.body["notice"], "")
 
     def test_cancel_route_cancels_task(self):
         api, managed = self.build_api(final("done"))

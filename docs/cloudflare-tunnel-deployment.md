@@ -89,6 +89,8 @@ or
 
 Each realm gets its own Cloudflare Tunnel URL and its own `PAIMON_API_TOKEN` in `.env.<realm>`.
 
+The current phone setup uses quick-tunnel hostnames behind the configured tunnel access sign-in. A quick-tunnel hostname changes whenever `cloudflared` restarts. Update `PAIMON_REALM_LINKS` on both nodes and restart them after a URL changes. The remembered browser token is scoped to the old origin and will not carry over to a new hostname. Treat quick tunnels as temporary/testing endpoints; keep the access sign-in enabled. Named tunnels with owned-domain hostnames or Tailscale Serve are deferred.
+
 ## `.env` realm files (example structure)
 
 **Office desktop — `.env.office`:**
@@ -102,6 +104,10 @@ PAIMON_PWA_ENABLED=true
 PAIMON_TOKEN_AUTH_ENABLED=true
 PAIMON_PRIVATE_TRANSPORT_ENABLED=false
 PAIMON_API_PORT=8765
+PAIMON_REALM_LABEL=Office
+PAIMON_REALM_COLOR=#b3261e
+PAIMON_REALM_LINKS=personal=https://<personal-quick-tunnel-host>/
+PAIMON_REALM_NOTICE=This realm runs on office infrastructure. Do not enter personal content you are not comfortable processing here.
 ```
 
 **Personal laptop — `.env.personal`:**
@@ -115,6 +121,9 @@ PAIMON_PWA_ENABLED=true
 PAIMON_TOKEN_AUTH_ENABLED=true
 PAIMON_PRIVATE_TRANSPORT_ENABLED=false
 PAIMON_API_PORT=8765
+PAIMON_REALM_LABEL=Personal
+PAIMON_REALM_COLOR=#1f5fbf
+PAIMON_REALM_LINKS=office=https://<office-quick-tunnel-host>/
 ```
 
 `LLM_BASE_URL` in `.env.office` points to localhost (Ollama runs on the same machine). `LLM_BASE_URL` in `.env.personal` points to the office desktop's Ollama tunnel.
@@ -122,6 +131,7 @@ PAIMON_API_PORT=8765
 ## Notes
 
 - The built-in PWA server binds to `127.0.0.1` only. Cloudflare Tunnel provides the public HTTPS edge; no LAN binding or router port forwarding is needed.
-- Phone access has been verified for the office realm via Cloudflare Tunnel. The personal realm uses the same mechanism and is expected to work identically.
+- Phone access has been confirmed by the user for both realms through the tunnel access sign-in. The switcher uses independent realm origins and credentials.
 - Tailscale Serve (`scripts/start-phone-tailscale.ps1`) is included as a future alternative but is not currently configured.
 - The corporate McAfee Web Gateway may intercept `trycloudflare.com` URLs for programmatic `curl`/`requests` calls (407 proxy auth). Browser access works because the browser handles the proxy auth. LLM calls from Python (`requests`) go through the same tunnel and work once the tunnel is active.
+- The Ollama tunnel is a separate exposure: Ollama has no native authentication. Add and verify an authentication gate such as Cloudflare Access, including a check that the personal realm's Python client can authenticate. Do not treat the PWA tunnel's sign-in as protection for a separate Ollama hostname.

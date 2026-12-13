@@ -68,7 +68,8 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Apply request rate limits and write metadata-only API audit records to that realm's audit path.
 - Keep phone requests on a private TLS reverse proxy/overlay that forwards to loopback; the built-in server does not provide TLS or bind to LAN interfaces.
 - Default phone topology is separate origin/credential per realm node.
-- Store the bearer token only for the active browser tab; never cache API responses in the service worker.
+- Store the bearer token in session storage by default, with an explicit optional 14-day browser-local remember setting; never cache API responses in the service worker.
+- Provide a realm identity banner, links-only origin switcher, per-realm app identity, and optional 14-day remembered token. Show any realm notice before task submission.
 - Messengers, if ever used, are personal-realm content-free notifications only; no approvals, secrets, or sensitive payloads.
 
 ### Stage 6: Optional External Workers and Challenger Spikes
@@ -96,7 +97,9 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Slice 15 complete in code: console turns now run in an interruptible worker/main-thread wait pattern, and daily briefing requests use a direct deterministic briefing path instead of waiting for the model to choose the tool.
 - Slice 16 complete in code: `LLMManager` now retries empty reasoning-only responses with reasoning disabled hints and surfaces a visible error instead of returning silent blank text.
 - Slice 17 implemented: an opt-in per-realm subprocess worker loads realm dotenv/data/skills paths before runtime initialization, runs task and approval-resume operations in dedicated processes, and supports process-tree hard cancellation. A subprocess-backed realm API factory and task-cancel route are available; default entry points remain unchanged.
-- PWA and loopback HTTP startup are opt-in through `pwa_server.py`; no default server startup or private phone transport is configured.
+- PWA and loopback HTTP startup are opt-in through `pwa_server.py`; no default server startup or non-loopback API bind is configured. User-confirmed phone access uses an external Cloudflare tunnel access sign-in.
+- Realm identity metadata and notices are validated per realm; the authenticated realm API reports identity, links, and the pre-submit notice. Manifest and icon assets are rendered per realm.
+- The PWA shows the active realm, navigates to linked realm origins without cross-origin requests, and optionally remembers a token in browser local storage for up to 14 days. A 401 or Lock clears both token stores.
 - Validation after slice 16 passed on `celestia-dev`: 102 tests OK.
 - Slice 17 local validation passed on `celestia-dev`: 122-test offline suite; actual temporary-realm child task; actual process-tree cancellation; approval suspension/resume and cancellation unit checks. Full LLM-backed lifecycle checks remain user-dependent. The earlier venv launcher `Access is denied` issue is not reproducible in this checkout.
 - Slice 18 implemented: the loopback server can serve the mobile PWA for explicitly opted-in realms; the API exposes realm identity, task listing, and pending approvals. The server applies per-peer request limits, body-size limits, security headers, and metadata-only audit logging.
@@ -115,6 +118,21 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Local PWA startup honors private-transport and unrestricted-app realm settings without inventing transport. Non-loopback remains rejected. Token authentication remains mandatory.
 - `paimon.pyw` personal-realm startup clears inherited realm/provider settings before applying `.env.personal`, realm data, realm skills, and realm env overrides.
 
+### Decision Record: Unified Access (2026-12-13)
+
+- The realm banner and links-only switcher provide unified access to isolated realms. They are not a coordinating superagent; task routing and delegation between realm workers is the next architecture milestone.
+- No central shared account or cross-realm memory store. Each realm node remains the sole holder of its memory, ledger, approvals, skills, and credentials.
+- The coordinator may hold only the minimum task state needed to route work and return results. Cross-realm prompts and results are not retained in shared memory by default.
+- Cross-realm use is an explicit, visible choice per transfer, governed by data sensitivity and action risk. Office-sourced data moving to the personal realm requires per-transfer creator approval. Personal content handled in the office realm shows a notice before task submission that the realm runs on office infrastructure.
+- Login uses a per-realm bearer token with optional “remember this device.” Expiry is client-side only and does not revoke a stolen token; rotating `PAIMON_API_TOKEN` revokes every device using that realm. Per-device revocable tokens are a planned stronger follow-up.
+- Current phone access uses Cloudflare Tunnel quick-tunnel URLs behind the configured tunnel access sign-in. These URLs change on restart, so realm switcher links and the personal LLM URL must be updated. Remembered tokens are scoped to the origin and do not carry to a changed hostname. Stable hostnames through a named tunnel on an owned domain or Tailscale Serve are deferred.
+- Standards position (verified Dec 2026; re-verify before adopting): MCP for tools behind the existing allowlist and approval layer; A2A for delegation to other agents later via the protocol-neutral worker adapter; ACP has merged into A2A. OpenClaw is a design reference. OpenJarvis remains an optional isolated spike focused on local-model and hardware-aware engine routing for a personal laptop or server.
+- **Next Milestone: Cross-Realm Task Routing.** A coordinator routes tasks to an available personal or office worker, shows where the task ran, and returns the result while respecting realm boundaries and the cross-realm rule above.
+
+### Follow-Up: Protect the Ollama Tunnel
+
+- The office Ollama tunnel has no native Ollama authentication. Put an authentication gate such as Cloudflare Access in front of it and verify that the personal realm’s Python client can authenticate before treating the endpoint as protected. This remains separate from the realm-switcher implementation.
+
 ### Slice 17 Details
 
 - Realm-scoped subprocess settings clear inherited realm-configurable environment values before loading the selected env file.
@@ -122,7 +140,7 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 - Approval resume starts a fresh child and still consumes the exact approved tool call through the existing approval store.
 - Cancellation terminates the worker process tree on Windows and the worker process on other platforms.
 - The subprocess worker/API and task-cancel route are opt-in; legacy entry points and server startup are unchanged.
-- Next: validate this lifecycle, then start PWA/phone work with authentication, private transport/TLS, rate limits, audit logging, and visible realm identity.
+- Historical checkpoint before the PWA work: validate the subprocess lifecycle, then add authenticated phone access, rate limits, audit logging, and visible realm identity. Current multi-realm UI work is recorded in the Decision Record above.
 
 ### Slice 18 Details
 
@@ -151,4 +169,4 @@ External products, protocol support, compatibility claims, costs, terms, telemet
 ## Decided (resolved)
 
 - **Always-on host topology**: Office desktop is the always-on host for the office realm; personal laptop runs the personal realm on-demand. Office desktop also runs Ollama (`gemma4:12b`) for LLM inference used by both realms. Personal laptop LLM calls route to office Ollama over Cloudflare Tunnel. This topology is not set in code — it is a deployment choice documented here. Revisit if office desktop availability becomes a constraint.
-- **TLS termination / private-overlay for phone access**: Cloudflare Tunnel (`cloudflared tunnel --url`) is used for phone access to both realms. Tailscale Serve (`scripts/start-phone-tailscale.ps1`) is included as an alternative but is deferred. The built-in PWA server remains loopback-only; Cloudflare Tunnel provides the public HTTPS edge. Phone access has been verified for the office realm and is expected to work for the personal realm.
+- **TLS termination / private-overlay for phone access**: Cloudflare Tunnel quick-tunnel URLs behind the configured tunnel access sign-in are used for phone access to both realms, as confirmed by the user. The quick URLs change on restart. Named tunnels on an owned domain and Tailscale Serve are deferred. The built-in PWA server remains loopback-only.

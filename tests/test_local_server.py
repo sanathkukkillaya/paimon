@@ -38,14 +38,14 @@ class LocalServerTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def build_api(self):
+    def build_api(self, realm_config=None):
         managed = build_managed_worker(
             memory_dir=self.root / "memory",
             ledger_path=self.root / "ledger.json",
             approvals_path=self.root / "approvals.json",
             llm=FakeLLM([final("done")]),
         )
-        return LocalPaimonApi(managed.worker, token="secret")
+        return LocalPaimonApi(managed.worker, token="secret", realm_config=realm_config)
 
     def test_validate_loopback_bind_rejects_wildcard(self):
         with self.assertRaises(ValueError):
@@ -150,6 +150,38 @@ class LocalServerTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_realm_manifest_and_icon_are_rendered_from_validated_config(self):
+        config = RealmConfig(
+            name="office", label="Office & Work", color="#b3261e",
+            links=(), notice='"quoted" <script>alert(1)</script>',
+            pwa_enabled=True,
+        )
+        api = self.build_api(config)
+        server = create_local_server(api, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with urllib.request.urlopen(base + "/manifest.webmanifest", timeout=3) as response:
+                manifest = json.loads(response.read())
+                self.assertEqual(response.headers["Content-Security-Policy"], "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'")
+            with urllib.request.urlopen(base + "/icon.svg", timeout=3) as response:
+                icon = response.read().decode("utf-8")
+            self.assertEqual(manifest["name"], "Paimon · Office & Work")
+            self.assertEqual(manifest["theme_color"], "#b3261e")
+            self.assertIn('fill="#b3261e"', icon)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_ui_uses_text_content_for_untrusted_realm_labels_links_and_notice(self):
+        source = (Path(__file__).resolve().parent.parent / "ui" / "pwa" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('notice.textContent = info.notice || ""', source)
+        self.assertIn('link.textContent = item.name', source)
+        self.assertIn('$("realm-banner").textContent = `${label} REALM`', source)
+        self.assertNotIn("innerHTML", source)
 
 
 if __name__ == "__main__":

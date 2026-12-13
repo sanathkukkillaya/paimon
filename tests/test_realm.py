@@ -8,7 +8,9 @@ from celestia.realm import (  # noqa: E402
     OFFICE,
     PERSONAL,
     RealmConfig,
+    RealmLink,
     RealmValidationError,
+    parse_realm_links,
     validate_realm_config,
     validate_realm_configs,
 )
@@ -71,6 +73,51 @@ class RealmConfigTests(unittest.TestCase):
             validate_realm_config(remote_without_transport)
         self.assertIs(validate_realm_config(local_pwa), local_pwa)
         self.assertIs(validate_realm_config(ready), ready)
+
+    def test_realm_identity_links_and_notice_validate(self):
+        config = RealmConfig(
+            name="office", label="Office", color="#b3261e",
+            links=(RealmLink("personal", "https://personal.example/"),),
+            notice="Office infrastructure notice",
+        )
+        self.assertIs(validate_realm_config(config), config)
+        self.assertEqual(parse_realm_links("office=https://office.example/; personal=http://localhost:8765/"), (
+            RealmLink("office", "https://office.example/"),
+            RealmLink("personal", "http://localhost:8765/"),
+        ))
+
+    def test_realm_link_parser_rejects_malformed_pairs(self):
+        for value in ("office", "office=https://a.example;;personal=https://b.example"):
+            with self.subTest(value=value), self.assertRaises(RealmValidationError):
+                parse_realm_links(value)
+
+    def test_realm_identity_rejects_invalid_colors_and_overlong_notices(self):
+        for config in (
+            RealmConfig(color="red"),
+            RealmConfig(color="#12345g"),
+            RealmConfig(notice="x" * 201),
+        ):
+            with self.subTest(config=config), self.assertRaises(RealmValidationError):
+                validate_realm_config(config)
+
+    def test_realm_links_reject_unsafe_or_invalid_destinations(self):
+        bad_links = (
+            (RealmLink("personal", "http://personal.example"),),
+            (RealmLink("personal", "https://user:pass@example.com/"),),
+            (RealmLink("personal", "https://example.com/path?token=x"),),
+            (RealmLink("personal", "https://example.com/#section"),),
+            (RealmLink("office", "https://office.example/"),),
+            (RealmLink("bad/name", "https://example.com/"),),
+        )
+        for links in bad_links:
+            with self.subTest(links=links), self.assertRaises(RealmValidationError):
+                validate_realm_config(RealmConfig(name="office", links=links))
+        local_link = RealmLink("office", "http://localhost:8765/")
+        self.assertEqual(validate_realm_config(RealmConfig(links=(local_link,))).links[0], local_link)
+        with self.assertRaises(RealmValidationError):
+            validate_realm_config(RealmConfig(links=tuple(
+                RealmLink(f"other{i}", f"https://other{i}.example/") for i in range(9)
+            )))
 
 
 if __name__ == "__main__":

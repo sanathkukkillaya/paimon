@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 import threading
 import time
 from collections import defaultdict, deque
@@ -160,7 +161,12 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
                 self._send_json(404, b'{"error":"not found"}')
                 return
             try:
-                payload = (_PWA_DIR / filename).read_bytes()
+                if filename == "manifest.webmanifest":
+                    payload = _realm_manifest(api)
+                elif filename == "icon.svg":
+                    payload = _realm_icon(api)
+                else:
+                    payload = (_PWA_DIR / filename).read_bytes()
             except OSError:
                 self._send_json(404, b'{"error":"PWA asset not found"}')
                 return
@@ -228,3 +234,40 @@ def create_local_server(
 def _pwa_enabled(api: LocalPaimonApi) -> bool:
     realm = api.realm_config or getattr(getattr(api.worker, "config", None), "realm", None)
     return bool(getattr(realm, "pwa_enabled", False) and getattr(realm, "token_auth_enabled", True))
+
+
+def _realm_settings(api: LocalPaimonApi) -> tuple[str, str, str]:
+    realm = api.realm_config or getattr(getattr(api.worker, "config", None), "realm", None)
+    name = str(getattr(realm, "name", None) or getattr(api.worker, "default_realm", "personal"))
+    label = str(getattr(realm, "label", None) or name)
+    defaults = {"office": "#b3261e", "personal": "#1f5fbf"}
+    color = str(getattr(realm, "color", None) or defaults.get(name.lower(), "#5b5f66"))
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", color) is None:
+        color = defaults.get(name.lower(), "#5b5f66")
+    return name, label, color
+
+
+def _realm_manifest(api: LocalPaimonApi) -> bytes:
+    _name, label, color = _realm_settings(api)
+    manifest = {
+        "name": f"Paimon · {label}",
+        "short_name": f"Paimon · {label}",
+        "description": "Private phone interface for your Paimon realm",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#101820",
+        "theme_color": color,
+        "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}],
+    }
+    return json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+
+
+def _realm_icon(api: LocalPaimonApi) -> bytes:
+    _name, _label, color = _realm_settings(api)
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">'
+        f'<rect width="192" height="192" rx="48" fill="{color}"/>'
+        '<path d="M52 148V44h48c28 0 44 15 44 39s-16 39-44 39H78v26zm26-49h21c13 0 20-5 20-16s-7-16-20-16H78z" fill="#10231e"/>'
+        '</svg>'
+    ).encode("utf-8")

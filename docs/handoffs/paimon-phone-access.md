@@ -1,13 +1,13 @@
 # Paimon Phone Access Handoff
 
-Status: December 11, 2026. The user reports the tray app and recent changes are mostly working. Keep this as the next setup checkpoint; changes are still uncommitted on `celestia-dev`.
+Status: December 13, 2026. The user reports phone access to both realms works through tunnel access. This handoff tracks the remaining deployment and multi-realm work.
 
 ## Current State
 
 - Desktop tray and browser PWA share the same task/approval UI and per-realm CLI worker.
 - Daily briefing uses the direct read-only workflow. Approved tasks resume and the PWA shows completed replies.
 - The terminal and personal realm now use installed Ollama model `gemma4:latest` (8B). A Paimon turn took about 3â€“5 seconds in recent smoke checks; `gemma4:12b` took about four minutes on this PC.
-- The PWA server is opt-in and binds to loopback only. No phone HTTPS overlay/proxy has been configured.
+- The PWA server is opt-in and binds to loopback only. Phone access to personal and office realms has been confirmed by the user through the configured tunnel access sign-in.
 - User manually confirmed the tray and recent changes are mostly working. The full 122-test unittest suite, PWA JavaScript checks, actual temporary-realm subprocess completion, and real process-tree cancellation passed locally. LLM-backed approval continuation, cancellation races, and phone flows still need validation.
 
 ## Start and Check Local PWA
@@ -22,6 +22,15 @@ Status: December 11, 2026. The user reports the tray app and recent changes are 
 3. Verify task submission, result display, approval continuation, rejection, and cancellation locally.
 
 Do not open `ui/pwa/index.html` with `file://`. Do not bind the built-in server to a LAN address or expose plain HTTP publicly.
+
+## Switching Realms
+
+- Install each realm's PWA from its own tunnel hostname. The realm banner, icon, and app name identify the active realm; the **Switch** menu navigates to the other realm's origin.
+- Each realm requires its own access token. Tokens are not copied between origins. Optional “Remember this device (14 days)” is browser-side only; it does not revoke a token on the server.
+- Quick-tunnel `trycloudflare.com` URLs change when `cloudflared` restarts. Update `PAIMON_REALM_LINKS` in each affected realm env file and restart that node. A remembered token is tied to its old origin and will not carry to the new address.
+- The office realm notice appears above the task box before submission so personal content is not sent to office infrastructure without a visible reminder.
+
+Quick-tunnel URLs and the unrestricted-LAN proxy described below are temporary/testing guidance. Keep the tunnel access sign-in enabled for phone use. Stable named-tunnel hostnames and Tailscale Serve are deferred.
 
 ## Private Phone Transport: Tailscale Serve
 
@@ -66,6 +75,10 @@ To revoke phone access, remove/log out the phone in Tailscale, rotate `PAIMON_AP
 
 If you explicitly accept **no encryption, no PWA installation/service worker, possible token/task exposure, trusted scratch realm only, and trusted LAN only**, an included opt-in reverse proxy can test basic task/approval/cancellation flows by PC IP **without Tailscale**. Paimon remains loopback-only; a separate insecure proxy supplies no security. Full instructions: `docs/insecure-lan-testing.md`. Real phone access should use private HTTPS.
 
+## Separate Follow-Up: Ollama Tunnel Protection
+
+The office Ollama tunnel is separate from PWA phone access, and Ollama has no native authentication. Put Cloudflare Access or another authentication gate in front of the Ollama hostname and verify the personal realm's Python client can authenticate. This remains the highest-priority deployment exposure to resolve; it is not included in the realm-switcher change.
+
 ## Other Follow-Up
 
 - Full `.\venv\Scripts\python.exe -m unittest discover -s tests -v` passed: 122 tests. The earlier Codex venv `Access is denied` issue is not reproducible in this checkout.
@@ -75,4 +88,4 @@ If you explicitly accept **no encryption, no PWA installation/service worker, po
 
 ## Continuation Notes
 
-Continue in `D:\Sandbox\skukkillaya-paimon` on `celestia-dev`. Read `AGENTS.md`, `docs/celestia-plan.md`, and this file. Preserve all existing modifications and untracked realm data; do not reset or clean the checkout. Do not commit unless asked. The current local `.env` and `.env.personal` select `gemma4:latest`; switching back to `gemma4:12b` restores the much slower behavior observed on this PC.
+Continue in `D:\Sandbox\skukkillaya-paimon` on the current feature branch. Read `AGENTS.md`, `docs/celestia-plan.md`, and this file. Preserve all existing modifications and untracked realm data; do not reset or clean the checkout. Do not commit unless asked. The current local `.env` and `.env.personal` select `gemma4:latest`; switching back to `gemma4:12b` restores the much slower behavior observed on this PC.

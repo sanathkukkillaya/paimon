@@ -66,6 +66,7 @@ def main(argv=None) -> int:
 
     from core.local_server import create_local_server
     from core.realm_launcher import build_realm_host_config, build_subprocess_realm_api
+    from celestia.realm import parse_realm_links
 
     config = build_realm_host_config(
         root=ROOT,
@@ -77,6 +78,10 @@ def main(argv=None) -> int:
         pwa_enabled=True,
         token_auth_enabled=True,
         private_transport_enabled=_enabled(settings.get("PAIMON_PRIVATE_TRANSPORT_ENABLED")),
+        realm_label=settings.get("PAIMON_REALM_LABEL"),
+        realm_color=settings.get("PAIMON_REALM_COLOR"),
+        realm_links=parse_realm_links(settings.get("PAIMON_REALM_LINKS")),
+        realm_notice=str(settings.get("PAIMON_REALM_NOTICE") or ""),
     )
     api = build_subprocess_realm_api(config)
     server = create_local_server(api, host="127.0.0.1", port=port)

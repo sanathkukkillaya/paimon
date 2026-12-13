@@ -1,7 +1,19 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const session = { token: sessionStorage.getItem("paimon-token") || "", realm: "", activeTask: "", busy: false, taskStates: new Map() };
+const rememberKey = "paimon-token-v2";
+const rememberDays = 14;
+function readRememberedToken() {
+  try {
+    const record = JSON.parse(localStorage.getItem(rememberKey) || "null");
+    if (record && typeof record.token === "string" && Number.isFinite(record.expires_at) && record.expires_at > Date.now()) return record;
+    if (record !== null) localStorage.removeItem(rememberKey);
+  } catch (_) { try { localStorage.removeItem(rememberKey); } catch (_) {} }
+  return null;
+}
+const rememberedAtBoot = readRememberedToken();
+const sessionTokenAtBoot = sessionStorage.getItem("paimon-token") || "";
+const session = { token: sessionTokenAtBoot || rememberedAtBoot?.token || "", remembered: Boolean(rememberedAtBoot && (!sessionTokenAtBoot || rememberedAtBoot.token === sessionTokenAtBoot)), realm: "", activeTask: "", busy: false, taskStates: new Map() };
 const terminal = new Set(["complete", "failed", "canceled", "needs_attention"]);
 
 function api(path, options = {}) {
@@ -11,7 +23,10 @@ function api(path, options = {}) {
     cache: "no-store",
   }).then(async (response) => {
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+    if (!response.ok) {
+      if (response.status === 401) lock("Access token expired or invalid. Enter it again.");
+      throw new Error(data.error || `Request failed (${response.status})`);
+    }
     return data;
   });
 }
@@ -38,19 +53,57 @@ function newTaskId() {
 
 function lock(message = "") {
   session.token = "";
+  session.remembered = false;
   sessionStorage.removeItem("paimon-token");
+  try { localStorage.removeItem(rememberKey); } catch (_) {}
   $("app").hidden = true;
   $("login").hidden = false;
   $("logout").hidden = true;
   $("login-error").textContent = message;
 }
 
-async function connect(token) {
+function contrastColor(hex) {
+  const rgb = hex.slice(1).match(/../g).map((part) => parseInt(part, 16) / 255).map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  const luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  return luminance > 0.179 ? "#101820" : "#ffffff";
+}
+
+function renderRealm(info) {
+  const label = info.label || info.realm;
+  const color = info.color || "#5b5f66";
+  session.realm = info.realm;
+  document.title = `Paimon · ${label}`;
+  $("realm-label").textContent = `Paimon · ${label}`;
+  $("realm-banner").textContent = `${label} REALM`;
+  $("realm-banner").style.setProperty("--realm-color", color);
+  $("realm-banner").style.setProperty("--realm-ink", contrastColor(color));
+  document.querySelector('meta[name="theme-color"]').content = color;
+  $("send-label").textContent = `Send to ${label}`;
+  const notice = $("realm-notice");
+  notice.textContent = info.notice || "";
+  notice.hidden = !info.notice;
+  const links = $("realm-links");
+  links.replaceChildren();
+  for (const item of info.links || []) {
+    const link = document.createElement("a");
+    link.href = item.url;
+    link.textContent = item.name;
+    links.append(link);
+  }
+  $("realm-switcher").hidden = !links.childElementCount;
+}
+
+async function connect(token, remember = false) {
   session.token = token.trim();
   const result = await api("/realm");
-  session.realm = result.realm;
   sessionStorage.setItem("paimon-token", session.token);
-  $("realm-label").textContent = `${session.realm} realm`;
+  session.remembered = Boolean(remember);
+  if (session.remembered) {
+    try { localStorage.setItem(rememberKey, JSON.stringify({ token: session.token, expires_at: Date.now() + rememberDays * 86400000 })); } catch (_) {}
+  } else {
+    try { localStorage.removeItem(rememberKey); } catch (_) {}
+  }
+  renderRealm(result);
   $("login").hidden = true;
   $("app").hidden = false;
   $("logout").hidden = false;
@@ -192,7 +245,7 @@ $("file-instructions").hidden = true;
 $("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   $("login-error").textContent = "";
-  try { await connect($("token").value); $("token").value = ""; }
+  try { await connect($("token").value, $("remember-token").checked); $("token").value = ""; }
   catch (error) { lock(error.message); }
 });
 
@@ -233,6 +286,7 @@ $("task-form").addEventListener("submit", async (event) => {
 });
 
 if (window.isSecureContext && "serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-if (session.token) connect(session.token).catch((error) => lock(error.message));
+if (session.remembered) $("remember-token").checked = true;
+if (session.token) connect(session.token, session.remembered).catch((error) => lock(error.message));
 setInterval(() => { if (session.token) refreshAll(); }, 5000);
 }

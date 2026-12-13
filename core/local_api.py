@@ -10,6 +10,7 @@ import hmac
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+from celestia.realm import validate_realm_config
 from celestia.worker import ApprovalResume, WorkerRequest, WorkerResult
 from core.worker_adapter import PaimonWorkerAdapter
 
@@ -32,7 +33,7 @@ class LocalPaimonApi:
             raise ValueError("local API token cannot be empty")
         self.worker = worker
         self.token = token
-        self.realm_config = realm_config
+        self.realm_config = validate_realm_config(realm_config) if realm_config is not None else None
 
     def handle(self, method: str, path: str, headers: dict | None = None, body: str | bytes = "") -> ApiResponse:
         if not self._authorized(headers or {}):
@@ -45,7 +46,18 @@ class LocalPaimonApi:
             if method == "GET" and parts == ["realm"]:
                 realm = self.realm_config or getattr(getattr(self.worker, "config", None), "realm", None)
                 realm_name = getattr(realm, "name", None) or getattr(self.worker, "default_realm", "personal")
-                return ApiResponse(200, {"realm": str(realm_name)})
+                realm_name = str(realm_name)
+                label = getattr(realm, "label", None) or realm_name
+                defaults = {"office": "#b3261e", "personal": "#1f5fbf"}
+                color = getattr(realm, "color", None) or defaults.get(realm_name.lower(), "#5b5f66")
+                links = getattr(realm, "links", ()) or ()
+                return ApiResponse(200, {
+                    "realm": realm_name,
+                    "label": str(label),
+                    "color": str(color),
+                    "links": [{"name": str(link.name), "url": str(link.url)} for link in links],
+                    "notice": str(getattr(realm, "notice", "") or ""),
+                })
             if method == "GET" and parts == ["tasks"]:
                 ledger = getattr(self.worker, "ledger", None)
                 if ledger is None:

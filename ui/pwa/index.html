@@ -14,6 +14,10 @@
   <main class="shell">
     <header class="topbar">
       <div class="brand"><span class="mark" aria-hidden="true">P</span><div><h1>Paimon</h1><p id="realm-label">Connecting to realm…</p></div></div>
+      <details id="realm-switcher" class="realm-switcher" hidden>
+        <summary>Switch</summary>
+        <nav id="realm-links" class="realm-links" aria-label="Switch realm"></nav>
+      </details>
       <button id="logout" class="quiet" type="button" hidden>Lock</button>
     </header>
 
@@ -25,18 +29,21 @@
       <form id="login-form">
         <label for="token">Access token</label>
         <input id="token" type="password" autocomplete="current-password" required>
+        <label class="remember-option"><input id="remember-token" type="checkbox"> Remember this device (14 days)</label>
         <button class="primary" type="submit">Connect</button>
       </form>
       <p id="login-error" class="error" role="alert"></p>
     </section>
 
     <section id="app" hidden>
+      <div id="realm-banner" class="realm-banner" aria-live="polite"></div>
       <section class="card compose-card" aria-labelledby="compose-title">
         <div class="section-head"><div><p class="eyebrow">NEW TASK</p><h2 id="compose-title">What should Paimon do?</h2></div><span id="connection" class="status-pill">Offline</span></div>
         <form id="task-form">
           <label class="sr-only" for="prompt">Message</label>
+          <p id="realm-notice" class="realm-notice" role="note" hidden></p>
           <textarea id="prompt" rows="3" maxlength="12000" placeholder="Ask a question or give Paimon a task…" required></textarea>
-          <div class="compose-foot"><span class="muted">Sensitive actions may wait for your approval.</span><button class="primary" type="submit">Send <span aria-hidden="true">↗</span></button></div>
+          <div class="compose-foot"><span class="muted">Sensitive actions may wait for your approval.</span><button class="primary" type="submit"><span id="send-label">Send</span> <span aria-hidden="true">↗</span></button></div>
         </form>
         <p id="task-error" class="error" role="alert"></p>
       </section>

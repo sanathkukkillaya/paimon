@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import urlsplit
 
 
 PERSONAL = "personal"
@@ -16,10 +17,32 @@ OFFICE = "office"
 
 _REALM_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+_REALM_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 class RealmValidationError(ValueError):
     """Raised when a realm config would violate Celestia isolation rules."""
+
+
+@dataclass(frozen=True)
+class RealmLink:
+    name: str
+    url: str
+
+
+def parse_realm_links(value: str | None) -> tuple[RealmLink, ...]:
+    """Parse PAIMON_REALM_LINKS as semicolon-delimited name=URL pairs."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ()
+    links = []
+    for item in raw.split(";"):
+        item = item.strip()
+        if not item or "=" not in item:
+            raise RealmValidationError("realm links must use name=https://host pairs separated by semicolons")
+        name, url = item.split("=", 1)
+        links.append(RealmLink(name.strip(), url.strip()))
+    return tuple(links)
 
 
 @dataclass(frozen=True)
@@ -33,6 +56,10 @@ class RealmConfig:
     pwa_enabled: bool = False
     token_auth_enabled: bool = True
     private_transport_enabled: bool = False
+    label: str | None = None
+    color: str | None = None
+    links: tuple[RealmLink, ...] = ()
+    notice: str = ""
 
 
 def _clean_name(name: str) -> str:
@@ -55,6 +82,41 @@ def validate_realm_config(config: RealmConfig) -> RealmConfig:
     name = _clean_name(config.name)
     if not name or not _REALM_NAME_RE.match(name):
         raise RealmValidationError("realm name must be alphanumeric with optional '-' or '_'")
+
+    label = config.label
+    if label is not None and not isinstance(label, str):
+        raise RealmValidationError("realm label must be text")
+    if config.color is not None and not _REALM_COLOR_RE.fullmatch(str(config.color)):
+        raise RealmValidationError("realm color must be a six-digit hex color such as #1f5fbf")
+    if not isinstance(config.notice, str) or len(config.notice) > 200:
+        raise RealmValidationError("realm notice must be text of at most 200 characters")
+    if len(config.links) > 8:
+        raise RealmValidationError("realm may have at most 8 links")
+    seen_links: set[str] = set()
+    for link in config.links:
+        if not isinstance(link, RealmLink):
+            raise RealmValidationError("realm links must be RealmLink values")
+        link_name = _clean_name(link.name)
+        if not _REALM_NAME_RE.fullmatch(link_name):
+            raise RealmValidationError("realm link names must be alphanumeric with optional '-' or '_'")
+        if link_name == name:
+            raise RealmValidationError("realm cannot link to itself")
+        if link_name in seen_links:
+            raise RealmValidationError(f"duplicate realm link name: {link_name}")
+        seen_links.add(link_name)
+        try:
+            raw_url = str(link.url)
+            parsed = urlsplit(raw_url)
+            hostname = (parsed.hostname or "").lower()
+            parsed.port  # Validate malformed/out-of-range ports.
+        except ValueError as exc:
+            raise RealmValidationError("realm link URL is invalid") from exc
+        if parsed.username is not None or parsed.password is not None:
+            raise RealmValidationError("realm link URL cannot contain userinfo")
+        if "?" in raw_url or "#" in raw_url or not hostname:
+            raise RealmValidationError("realm link URL cannot contain a query or fragment")
+        if parsed.scheme != "https" and not (parsed.scheme == "http" and hostname in _LOOPBACK_HOSTS):
+            raise RealmValidationError("realm links must use HTTPS (HTTP is allowed only for loopback URLs)")
 
     _path_key(config.env_file)
     _path_key(config.data_dir)

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from celestia.realm import RealmConfig, validate_realm_config, validate_realm_configs
+from celestia.realm import RealmConfig, RealmLink, validate_realm_config, validate_realm_configs
 from core.local_api import LocalPaimonApi
 from core.managed_worker import ManagedPaimonWorker, build_managed_worker
 
@@ -39,6 +39,10 @@ def build_realm_host_config(
     pwa_enabled: bool = False,
     token_auth_enabled: bool = True,
     private_transport_enabled: bool = False,
+    realm_label: str | None = None,
+    realm_color: str | None = None,
+    realm_links: Iterable[RealmLink] = (),
+    realm_notice: str = "",
 ) -> RealmHostConfig:
     root = Path(root)
     name = str(realm_name).strip().lower()
@@ -54,6 +58,10 @@ def build_realm_host_config(
         pwa_enabled=pwa_enabled,
         token_auth_enabled=token_auth_enabled,
         private_transport_enabled=private_transport_enabled,
+        label=realm_label,
+        color=realm_color,
+        links=tuple(realm_links),
+        notice=realm_notice,
     )
     validate_realm_config(realm)
     token = str(api_token or "").strip()
