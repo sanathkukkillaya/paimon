@@ -13,7 +13,7 @@ function readRememberedToken() {
 }
 const rememberedAtBoot = readRememberedToken();
 const sessionTokenAtBoot = sessionStorage.getItem("paimon-token") || "";
-const session = { token: sessionTokenAtBoot || rememberedAtBoot?.token || "", remembered: Boolean(rememberedAtBoot && (!sessionTokenAtBoot || rememberedAtBoot.token === sessionTokenAtBoot)), realm: "", activeTask: "", busy: false, taskStates: new Map() };
+const session = { token: sessionTokenAtBoot || rememberedAtBoot?.token || "", remembered: Boolean(rememberedAtBoot && (!sessionTokenAtBoot || rememberedAtBoot.token === sessionTokenAtBoot)), realm: "", activeTask: "", busy: false, taskStates: new Map(), taskProgress: new Map() };
 const terminal = new Set(["complete", "failed", "canceled", "needs_attention"]);
 
 function api(path, options = {}) {
@@ -93,13 +93,15 @@ function renderRealm(info) {
   $("realm-switcher").hidden = !links.childElementCount;
 }
 
-async function connect(token, remember = false) {
+async function connect(token, remember = false, preserveRememberedExpiry = false) {
   session.token = token.trim();
   const result = await api("/realm");
   sessionStorage.setItem("paimon-token", session.token);
   session.remembered = Boolean(remember);
   if (session.remembered) {
-    try { localStorage.setItem(rememberKey, JSON.stringify({ token: session.token, expires_at: Date.now() + rememberDays * 86400000 })); } catch (_) {}
+    if (!preserveRememberedExpiry) {
+      try { localStorage.setItem(rememberKey, JSON.stringify({ token: session.token, expires_at: Date.now() + rememberDays * 86400000 })); } catch (_) {}
+    }
   } else {
     try { localStorage.removeItem(rememberKey); } catch (_) {}
   }
@@ -121,6 +123,8 @@ function renderTasks(tasks) {
     top.append(element("h3", "", task.title || task.task_id), element("span", `state ${task.state}`, task.state.replaceAll("_", " ")));
     card.append(top, element("p", "", `${task.realm} · ${new Date(task.updated_at).toLocaleString()}`));
     if (task.state === "running") {
+      const progress = session.taskProgress.get(task.task_id);
+      if (progress) card.append(element("p", "task-progress", progress.message));
       const cancel = element("button", "danger", "Cancel task");
       cancel.type = "button";
       cancel.addEventListener("click", () => cancelTask(task.task_id));
@@ -194,6 +198,14 @@ async function refreshAll() {
   try {
     const [tasks, approvals] = await Promise.all([api("/tasks"), api("/approvals")]);
     const taskItems = tasks.tasks || [];
+    const running = taskItems.filter((task) => task.state === "running");
+    const progress = await Promise.all(running.map(async (task) => {
+      try {
+        const data = await api(`/tasks/${encodeURIComponent(task.task_id)}/events`);
+        return [task.task_id, PaimonProgress.formatProgress(data.events, task.created_at)];
+      } catch (_) { return [task.task_id, null]; }
+    }));
+    session.taskProgress = new Map(progress.filter(([, value]) => value));
     const completedNow = taskItems.filter((task) =>
       task.state === "complete" && session.taskStates.get(task.task_id) !== "complete");
     for (const task of taskItems) session.taskStates.set(task.task_id, task.state);
@@ -220,7 +232,10 @@ async function refreshActive() {
   try {
     const data = await api(`/tasks/${encodeURIComponent(session.activeTask)}`);
     const task = data.task;
-    $("active-state").textContent = `Task state: ${task.state}${task.message ? ` · ${task.message}` : ""}`;
+    const progress = session.taskProgress.get(task.task_id);
+    $("active-state").textContent = task.state === "running" && progress
+      ? progress.message
+      : `Task state: ${task.state}${task.message ? ` · ${task.message}` : ""}`;
     if (terminal.has(task.state) || task.state === "waiting_approval") {
       session.activeTask = "";
       $("active-card").hidden = true;
@@ -287,6 +302,6 @@ $("task-form").addEventListener("submit", async (event) => {
 
 if (window.isSecureContext && "serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 if (session.remembered) $("remember-token").checked = true;
-if (session.token) connect(session.token, session.remembered).catch((error) => lock(error.message));
+if (session.token) connect(session.token, session.remembered, Boolean(rememberedAtBoot && session.remembered)).catch((error) => lock(error.message));
 setInterval(() => { if (session.token) refreshAll(); }, 5000);
 }

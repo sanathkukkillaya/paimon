@@ -325,9 +325,21 @@ class Orchestrator:
     ) -> str:
         retried = False
 
-        for _ in range(config.MAX_TOOL_STEPS + 1):
+        def report_progress(status: str, stage: str, tool_name: str | None = None) -> None:
             if status_callback:
-                status_callback("thinking...")
+                status_callback(status)
+            if task_id and self.ledger is not None:
+                payload = {"stage": stage}
+                if tool_name:
+                    payload["tool"] = tool_name
+                try:
+                    self.ledger.append_event(task_id, "worker.progress", payload)
+                except (OSError, ValueError):
+                    # Progress must never prevent the actual turn from running.
+                    pass
+
+        for _ in range(config.MAX_TOOL_STEPS + 1):
+            report_progress("thinking...", "thinking")
             raw, streaming_started = self._collect_response(working, stream_callback)
 
             if raw.startswith("Error:"):
@@ -360,13 +372,11 @@ class Orchestrator:
             name = _tool_name(data)
             if name and action != "final":
                 args = _tool_args(data)
-                if status_callback:
-                    status_callback(self._format_tool_status(name, args))
+                report_progress(self._format_tool_status(name, args), "tool", name)
                 result = self._run_tool(name, args, confirm, allowed_tools=allowed_tools, task_id=task_id)
                 if on_tool:
                     on_tool(name, args, result)
-                if status_callback:
-                    status_callback(f"{name} finished; summarizing result...")
+                report_progress(f"{name} finished; summarizing result...", "summarizing", name)
                 working += [
                     {"role": "assistant", "content": raw},
                     {"role": "user", "content": f"TOOL_RESULT [{name}]: {result}\nContinue. Reply with JSON only."},

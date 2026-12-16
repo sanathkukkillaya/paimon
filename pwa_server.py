@@ -12,6 +12,11 @@ from dotenv import dotenv_values, load_dotenv
 ROOT = Path(__file__).resolve().parent
 
 
+def _optional_setting(settings, name):
+    value = settings.get(name)
+    return str(value).strip() or None if value is not None else None
+
+
 def _enabled(value, default=False) -> bool:
     if value is None:
         return default
@@ -78,10 +83,10 @@ def main(argv=None) -> int:
         pwa_enabled=True,
         token_auth_enabled=True,
         private_transport_enabled=_enabled(settings.get("PAIMON_PRIVATE_TRANSPORT_ENABLED")),
-        realm_label=settings.get("PAIMON_REALM_LABEL"),
-        realm_color=settings.get("PAIMON_REALM_COLOR"),
-        realm_links=parse_realm_links(settings.get("PAIMON_REALM_LINKS")),
-        realm_notice=str(settings.get("PAIMON_REALM_NOTICE") or ""),
+        realm_label=_optional_setting(settings, "PAIMON_REALM_LABEL"),
+        realm_color=_optional_setting(settings, "PAIMON_REALM_COLOR"),
+        realm_links=parse_realm_links(_optional_setting(settings, "PAIMON_REALM_LINKS")),
+        realm_notice=_optional_setting(settings, "PAIMON_REALM_NOTICE") or "",
     )
     api = build_subprocess_realm_api(config)
     server = create_local_server(api, host="127.0.0.1", port=port)

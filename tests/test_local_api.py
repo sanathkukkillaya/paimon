@@ -97,6 +97,7 @@ class LocalApiTests(unittest.TestCase):
 
         self.assertEqual(realm.body["realm"], "personal")
         self.assertEqual(tasks.body["tasks"][0]["task_id"], "task-1")
+        self.assertIn("created_at", tasks.body["tasks"][0])
         self.assertEqual(approvals.body["approvals"][0]["task_id"], "task-1")
 
     def test_realm_view_returns_identity_links_and_notice_only_after_auth(self):

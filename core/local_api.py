@@ -65,7 +65,8 @@ class LocalPaimonApi:
                 tasks = ledger.list_tasks() if ledger is not None else []
                 return ApiResponse(200, {"tasks": [
                     {"task_id": task.id, "title": task.title, "realm": task.realm,
-                     "state": task.state, "updated_at": task.updated_at}
+                     "state": task.state, "created_at": task.created_at,
+                     "updated_at": task.updated_at}
                     for task in tasks
                 ]})
             if method == "GET" and parts == ["approvals"]:

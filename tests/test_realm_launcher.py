@@ -13,6 +13,7 @@ from core.realm_launcher import (  # noqa: E402
     build_realm_host_config,
     validate_realm_hosts,
 )
+from pwa_server import _optional_setting  # noqa: E402
 
 
 class FakeLLM:
@@ -47,6 +48,36 @@ class RealmLauncherTests(unittest.TestCase):
         self.assertNotEqual(personal.realm.env_file, office.realm.env_file)
         self.assertNotEqual(personal.realm.data_dir, office.realm.data_dir)
         self.assertNotEqual(personal.realm.skills_dir, office.realm.skills_dir)
+
+    def test_blank_realm_metadata_uses_defaults(self):
+        settings = {
+            "PAIMON_REALM_LABEL": "  ",
+            "PAIMON_REALM_COLOR": "",
+            "PAIMON_REALM_LINKS": "\t",
+            "PAIMON_REALM_NOTICE": " \n",
+        }
+        cleaned = {name: _optional_setting(settings, name) for name in settings}
+        self.assertEqual(cleaned, dict.fromkeys(settings))
+        config = build_realm_host_config(
+            root=self.root,
+            realm_name=PERSONAL,
+            api_token="p",
+            realm_label=cleaned["PAIMON_REALM_LABEL"],
+            realm_color=cleaned["PAIMON_REALM_COLOR"],
+            realm_links=cleaned["PAIMON_REALM_LINKS"],
+            realm_notice=cleaned["PAIMON_REALM_NOTICE"] or "",
+        )
+
+        self.assertIsNone(config.realm.label)
+        self.assertIsNone(config.realm.color)
+        self.assertEqual(config.realm.links, ())
+        self.assertEqual(config.realm.notice, "")
+        api = build_local_realm_api(config, llm=FakeLLM([final("done")]))
+        identity = api.handle("GET", "/realm", headers={"Authorization": "Bearer p"}).body
+        self.assertEqual(identity["label"], PERSONAL)
+        self.assertEqual(identity["color"], "#1f5fbf")
+        self.assertEqual(identity["links"], [])
+        self.assertEqual(identity["notice"], "")
 
     def test_rejects_unsafe_office_app_config(self):
         with self.assertRaises(RealmValidationError):

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -18,6 +20,18 @@ REJECTED = "rejected"
 EXECUTED = "executed"
 
 DEFAULT_APPROVAL_EXPIRY_SECONDS = 15 * 60
+
+
+def _configured_expiry_seconds() -> float:
+    """Read an optional realm-local expiry override for lifecycle checks."""
+    raw = os.getenv("PAIMON_APPROVAL_EXPIRY_SECONDS", "").strip()
+    if not raw:
+        return float(DEFAULT_APPROVAL_EXPIRY_SECONDS)
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return float(DEFAULT_APPROVAL_EXPIRY_SECONDS)
+    return seconds if math.isfinite(seconds) and seconds > 0 else float(DEFAULT_APPROVAL_EXPIRY_SECONDS)
 
 
 def _utcnow() -> datetime:
@@ -130,7 +144,7 @@ class FileApprovalStore:
                 self._save(records)
                 self._record_event(ApprovalRequest(**record), "approval.rejected")
 
-            lifetime = DEFAULT_APPROVAL_EXPIRY_SECONDS if expiry_seconds is None else float(expiry_seconds)
+            lifetime = _configured_expiry_seconds() if expiry_seconds is None else float(expiry_seconds)
             request = ApprovalRequest(
                 id=uuid4().hex[:12],
                 tool=tool,

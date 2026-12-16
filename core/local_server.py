@@ -110,7 +110,7 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
 
         def _dispatch(self):
             route = urlsplit(self.path).path
-            if self.command == "GET" and route in ("/", "/index.html", "/app.js", "/styles.css", "/manifest.webmanifest", "/sw.js", "/icon.svg"):
+            if self.command == "GET" and route in ("/", "/index.html", "/app.js", "/progress.js", "/styles.css", "/progress.css", "/manifest.webmanifest", "/sw.js", "/icon.svg"):
                 if not _pwa_enabled(api):
                     self._send_json(404, b'{"error":"PWA is disabled for this realm"}')
                     return
@@ -156,7 +156,7 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
             return "/api/" + (parts[0] if parts else "")
 
         def _serve_asset(self, filename: str):
-            allowed = {"index.html", "app.js", "styles.css", "manifest.webmanifest", "sw.js", "icon.svg"}
+            allowed = {"index.html", "app.js", "progress.js", "styles.css", "progress.css", "manifest.webmanifest", "sw.js", "icon.svg"}
             if filename not in allowed:
                 self._send_json(404, b'{"error":"not found"}')
                 return

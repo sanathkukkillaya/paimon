@@ -55,6 +55,35 @@ LLM_MODEL=gemma4:12b
 
 Quick `trycloudflare.com` URLs change every time `cloudflared` restarts. Update `LLM_BASE_URL` in `.env.personal` after each restart. For a stable URL, use `cloudflared tunnel create` (named tunnel) with your own domain.
 
+To capture the URL from the cloudflared log and update only that setting, use
+`scripts/update-quick-tunnel-url.ps1`. For the Ollama tunnel, redirect its output
+to a log file when starting it, then run:
+
+```powershell
+cloudflared tunnel --url http://127.0.0.1:11434 --http-host-header 127.0.0.1:11434 *> ollama-tunnel.log
+```
+
+In another PowerShell window (or after stopping the tunnel), update the personal
+LLM endpoint:
+
+```powershell
+.\scripts\update-quick-tunnel-url.ps1 -Realm personal -Key LLM_BASE_URL `
+    -LogPath ollama-tunnel.log
+```
+
+For a phone tunnel, use its `cloudflared.log` and point the other realm's link at
+the new URL. For example, on the office node:
+
+```powershell
+.\scripts\update-quick-tunnel-url.ps1 -Realm office -Key PAIMON_REALM_LINKS `
+    -LinkRealm personal -LogPath data\realms\office\logs\cloudflared.log -DryRun
+```
+
+Remove `-DryRun` to write. The helper accepts only HTTPS `*.trycloudflare.com`
+URLs, makes a `.env.<realm>.bak` copy, and changes only the named setting (or
+the selected realm entry in `PAIMON_REALM_LINKS`). It prints no env contents or
+secrets.
+
 ## Cloudflare Tunnel — Paimon PWA/API (phone + browser access)
 
 Purpose: Expose the loopback-only Paimon PWA server to a phone or remote browser.
@@ -89,7 +118,7 @@ or
 
 Each realm gets its own Cloudflare Tunnel URL and its own `PAIMON_API_TOKEN` in `.env.<realm>`.
 
-The current phone setup uses quick-tunnel hostnames behind the configured tunnel access sign-in. A quick-tunnel hostname changes whenever `cloudflared` restarts. Update `PAIMON_REALM_LINKS` on both nodes and restart them after a URL changes. The remembered browser token is scoped to the old origin and will not carry over to a new hostname. Treat quick tunnels as temporary/testing endpoints; keep the access sign-in enabled. Named tunnels with owned-domain hostnames or Tailscale Serve are deferred.
+The current phone setup uses Cloudflare quick tunnels. The only access gate is the Paimon bearer token; Cloudflare Access is not configured. A quick-tunnel hostname changes whenever `cloudflared` restarts. Update `PAIMON_REALM_LINKS` on both nodes and restart them after a URL changes. The remembered browser token is scoped to the old origin and will not carry over to a new hostname. Treat quick tunnels as temporary/testing endpoints. Named tunnels with owned-domain hostnames or Tailscale Serve are deferred.
 
 ## `.env` realm files (example structure)
 
@@ -131,7 +160,7 @@ PAIMON_REALM_LINKS=office=https://<office-quick-tunnel-host>/
 ## Notes
 
 - The built-in PWA server binds to `127.0.0.1` only. Cloudflare Tunnel provides the public HTTPS edge; no LAN binding or router port forwarding is needed.
-- Phone access has been confirmed by the user for both realms through the tunnel access sign-in. The switcher uses independent realm origins and credentials.
+- Phone access has been confirmed by the user for both realms through Cloudflare quick tunnels. The only access gate is the Paimon bearer token; Cloudflare Access is not configured. The switcher uses independent realm origins and credentials.
 - Tailscale Serve (`scripts/start-phone-tailscale.ps1`) is included as a future alternative but is not currently configured.
 - The corporate McAfee Web Gateway may intercept `trycloudflare.com` URLs for programmatic `curl`/`requests` calls (407 proxy auth). Browser access works because the browser handles the proxy auth. LLM calls from Python (`requests`) go through the same tunnel and work once the tunnel is active.
-- The Ollama tunnel is a separate exposure: Ollama has no native authentication. Add and verify an authentication gate such as Cloudflare Access, including a check that the personal realm's Python client can authenticate. Do not treat the PWA tunnel's sign-in as protection for a separate Ollama hostname.
+- The Ollama tunnel works through the `--http-host-header 127.0.0.1:11434` rewrite described above. Ollama has no native authentication; adding a separate authentication gate is deferred for now at the user's direction.

@@ -100,6 +100,11 @@ class RealmConfigTests(unittest.TestCase):
             with self.subTest(config=config), self.assertRaises(RealmValidationError):
                 validate_realm_config(config)
 
+    def test_realm_label_is_limited_to_40_characters(self):
+        self.assertEqual(validate_realm_config(RealmConfig(label="x" * 40)).label, "x" * 40)
+        with self.assertRaises(RealmValidationError):
+            validate_realm_config(RealmConfig(label="x" * 41))
+
     def test_realm_links_reject_unsafe_or_invalid_destinations(self):
         bad_links = (
             (RealmLink("personal", "http://personal.example"),),

@@ -86,6 +86,8 @@ def validate_realm_config(config: RealmConfig) -> RealmConfig:
     label = config.label
     if label is not None and not isinstance(label, str):
         raise RealmValidationError("realm label must be text")
+    if label is not None and len(label) > 40:
+        raise RealmValidationError("realm label must be at most 40 characters")
     if config.color is not None and not _REALM_COLOR_RE.fullmatch(str(config.color)):
         raise RealmValidationError("realm color must be a six-digit hex color such as #1f5fbf")
     if not isinstance(config.notice, str) or len(config.notice) > 200:

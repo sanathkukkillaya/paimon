@@ -87,6 +87,16 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("checking the clock...", statuses)
         self.assertIn("current_time finished; summarizing result...", statuses)
 
+    def test_managed_turn_records_progress_stages_in_task_ledger(self):
+        orch, _, _, ledger = self.make_managed_with_ledger(tool_call("current_time"), final("It is time."))
+        task = ledger.create_task("time")
+
+        orch.execute_turn([{"role": "user", "content": "time"}], task_id=task.id)
+
+        progress = [event.payload for event in ledger.list_events(task.id) if event.type == "worker.progress"]
+        self.assertEqual([item["stage"] for item in progress], ["thinking", "tool", "summarizing", "thinking"])
+        self.assertEqual(progress[1]["tool"], "current_time")
+
     def test_daily_briefing_has_specific_status_text(self):
         orch, _ = self.make(final("ok"))
 

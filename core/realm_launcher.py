@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from celestia.realm import RealmConfig, RealmLink, validate_realm_config, validate_realm_configs
+from celestia.realm import RealmConfig, RealmLink, parse_realm_links, validate_realm_config, validate_realm_configs
 from core.local_api import LocalPaimonApi
 from core.managed_worker import ManagedPaimonWorker, build_managed_worker
 
@@ -48,6 +48,11 @@ def build_realm_host_config(
     name = str(realm_name).strip().lower()
     data_dir = root / "data" / "realms" / name
     skills_dir = root / "skills" / "realms" / name
+    optional_text = lambda value: str(value).strip() or None if value is not None else None
+    if isinstance(realm_links, str) or realm_links is None:
+        links = parse_realm_links(realm_links)
+    else:
+        links = tuple(realm_links)
     realm = RealmConfig(
         name=name,
         env_file=root / f".env.{name}",
@@ -58,10 +63,10 @@ def build_realm_host_config(
         pwa_enabled=pwa_enabled,
         token_auth_enabled=token_auth_enabled,
         private_transport_enabled=private_transport_enabled,
-        label=realm_label,
-        color=realm_color,
-        links=tuple(realm_links),
-        notice=realm_notice,
+        label=optional_text(realm_label),
+        color=optional_text(realm_color),
+        links=links,
+        notice=str(realm_notice or "").strip(),
     )
     validate_realm_config(realm)
     token = str(api_token or "").strip()
