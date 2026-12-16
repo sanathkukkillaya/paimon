@@ -168,6 +168,37 @@ class LocalApiTests(unittest.TestCase):
 
         self.assertEqual(response.status, 400)
 
+    def test_conversation_routes_require_auth_return_history_and_reset(self):
+        api, managed = self.build_api(final("First reply"), final("Second reply"))
+        managed.memory.add_fact("Creator prefers concise answers.")
+
+        denied = api.handle("GET", "/conversation", headers={})
+        self.assertEqual(denied.status, 401)
+        denied_reset = api.handle("POST", "/conversation/reset", headers={})
+        self.assertEqual(denied_reset.status, 401)
+
+        api.handle("POST", "/tasks", headers=self.auth(), body=json.dumps({"task_id": "t1", "prompt": "Hi"}))
+        api.handle("POST", "/tasks", headers=self.auth(), body=json.dumps({"task_id": "t2", "prompt": "Again"}))
+
+        conv = api.handle("GET", "/conversation", headers=self.auth())
+        self.assertEqual(conv.status, 200)
+        self.assertEqual(
+            conv.body["messages"],
+            [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "First reply"},
+                {"role": "user", "content": "Again"},
+                {"role": "assistant", "content": "Second reply"},
+            ],
+        )
+
+        reset = api.handle("POST", "/conversation/reset", headers=self.auth())
+        self.assertEqual(reset.status, 200)
+        self.assertEqual(reset.body, {"messages": []})
+        self.assertEqual(api.handle("GET", "/conversation", headers=self.auth()).body["messages"], [])
+        # Durable facts must survive conversation reset.
+        self.assertEqual(managed.memory.facts(), ["Creator prefers concise answers."])
+
 
 if __name__ == "__main__":
     unittest.main()

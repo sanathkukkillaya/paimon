@@ -181,7 +181,41 @@ class LocalServerTests(unittest.TestCase):
         self.assertIn('notice.textContent = info.notice || ""', source)
         self.assertIn('link.textContent = item.name', source)
         self.assertIn('$("realm-banner").textContent = `${label} REALM`', source)
+        self.assertIn('element("p", "message-body", String(item.content || ""))', source)
         self.assertNotIn("innerHTML", source)
+
+    def test_conversation_endpoint_audits_metadata_only(self):
+        managed = build_managed_worker(
+            memory_dir=self.root / "memory",
+            ledger_path=self.root / "ledger.json",
+            approvals_path=self.root / "approvals.json",
+            llm=FakeLLM([final("secret-assistant-reply")]),
+        )
+        managed.memory.add("user", "sensitive-user-prompt")
+        managed.memory.add("assistant", "secret-assistant-reply")
+        api = LocalPaimonApi(
+            managed.worker,
+            token="secret",
+            realm_config=RealmConfig(name="personal", pwa_enabled=True),
+        )
+        server = create_local_server(api, port=0, rate_limit=10)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            req = urllib.request.Request(base + "/api/conversation", headers={"Authorization": "Bearer secret"})
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.loads(resp.read())
+            self.assertEqual(len(data["messages"]), 2)
+            audit = ((self.root / "ledger.json").parent / "audit.jsonl").read_text(encoding="utf-8")
+            self.assertIn("/api/conversation", audit)
+            self.assertNotIn("sensitive-user-prompt", audit)
+            self.assertNotIn("secret-assistant-reply", audit)
+            self.assertNotIn("secret", audit)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":

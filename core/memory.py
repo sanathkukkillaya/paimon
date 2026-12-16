@@ -37,11 +37,18 @@ class Memory:
 
     # ---------- chat history ----------
     def add(self, role: str, content: str) -> None:
-        self._history.append({"role": role, "content": content})
-        self._history = self._history[-self.max_messages:]
+        history = self.messages()
+        history.append({"role": role, "content": content})
+        self._history = history[-self.max_messages:]
         self._save(self._history_file, self._history)
 
     def messages(self) -> list[dict]:
+        loaded = self._load(self._history_file)
+        self._history = [
+            {"role": str(item.get("role", "")), "content": str(item.get("content", ""))}
+            for item in loaded
+            if isinstance(item, dict) and item.get("role") in {"user", "assistant", "system"}
+        ][-self.max_messages:]
         return list(self._history)
 
     def reset(self) -> None:

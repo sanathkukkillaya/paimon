@@ -22,6 +22,7 @@ from celestia.worker import (
     WorkerRequest,
     WorkerResult,
 )
+from core.memory import Memory
 from core.realm_launcher import RealmHostConfig, validate_realm_hosts
 from core.realm_environment import clear_realm_settings
 
@@ -63,6 +64,7 @@ class SubprocessPaimonWorkerAdapter:
         self.config = config
         self.command = build_worker_command(config, python)
         self.environment = build_realm_environment(config)
+        self.memory = Memory(config.memory_dir)
         self.ledger = FileLedger(config.ledger_path)
         self.approvals = FileApprovalStore(config.approvals_path, ledger=self.ledger)
         self._popen_factory = popen_factory

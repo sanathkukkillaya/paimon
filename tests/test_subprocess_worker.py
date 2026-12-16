@@ -170,6 +170,12 @@ class SubprocessWorkerTests(unittest.TestCase):
         self.assertEqual(results[0].state, CANCELED)
         self.assertEqual(adapter.status("task-cancel").state, CANCELED)
 
+    def test_subprocess_worker_exposes_realm_scoped_memory(self):
+        adapter = SubprocessPaimonWorkerAdapter(self.config, popen_factory=self.factory())
+        adapter.memory.add("user", "hello realm")
+        self.assertEqual(adapter.memory.dir, self.config.memory_dir)
+        self.assertEqual(adapter.memory.messages(), [{"role": "user", "content": "hello realm"}])
+
 
 if __name__ == "__main__":
     unittest.main()

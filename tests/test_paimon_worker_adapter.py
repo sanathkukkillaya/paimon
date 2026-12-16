@@ -168,6 +168,103 @@ class PaimonWorkerAdapterTests(unittest.TestCase):
         self.assertNotEqual(self.store.get(approval.id).status, EXECUTED)
         self.assertNotIn("search result", result.message)
 
+    def test_submit_loads_prior_memory_and_persists_completed_turns(self):
+        adapter, fake = self.make_adapter(final("Nice to meet you, Alice."), final("Your name is Alice."))
+
+        first = adapter.submit(WorkerRequest(task_id="task-1", prompt="My name is Alice."))
+        second = adapter.submit(WorkerRequest(task_id="task-2", prompt="What is my name?"))
+
+        self.assertEqual(first.state, COMPLETE)
+        self.assertEqual(second.state, COMPLETE)
+        self.assertEqual(
+            self.memory.messages(),
+            [
+                {"role": "user", "content": "My name is Alice."},
+                {"role": "assistant", "content": "Nice to meet you, Alice."},
+                {"role": "user", "content": "What is my name?"},
+                {"role": "assistant", "content": "Your name is Alice."},
+            ],
+        )
+        # Second LLM call sees prior turn before new user prompt (after system prompt).
+        second_messages = fake.calls[1][1:]
+        self.assertEqual(
+            second_messages,
+            [
+                {"role": "user", "content": "My name is Alice."},
+                {"role": "assistant", "content": "Nice to meet you, Alice."},
+                {"role": "user", "content": "What is my name?"},
+            ],
+        )
+
+    def test_waiting_canceled_and_failed_turns_do_not_pollute_memory(self):
+        adapter, _ = self.make_adapter(tool_call("web_search", query="blocked"))
+        waiting = adapter.submit(WorkerRequest(task_id="task-wait", prompt="search web"))
+        self.assertEqual(waiting.state, WAITING_APPROVAL)
+        self.assertEqual(self.memory.messages(), [])
+
+        adapter2, fake2 = self.make_adapter(final("ignored"))
+        orig = fake2.get_response
+
+        def cancel_mid(messages):
+            adapter2.cancel("task-cancel")
+            return orig(messages)
+
+        fake2.get_response = cancel_mid
+        canceled = adapter2.submit(WorkerRequest(task_id="task-cancel", prompt="cancel me"))
+        self.assertEqual(canceled.state, "canceled")
+        self.assertEqual(self.memory.messages(), [])
+
+        adapter3, fake3 = self.make_adapter()
+        fake3.get_response = lambda _m: (_ for _ in ()).throw(RuntimeError("boom"))
+        failed = adapter3.submit(WorkerRequest(task_id="task-fail", prompt="explode"))
+        self.assertEqual(failed.state, FAILED)
+        self.assertEqual(self.memory.messages(), [])
+
+    def test_resume_approval_includes_prior_memory_and_saves_completed_turn(self):
+        self.memory.add("user", "Remember we are researching solar panels.")
+        self.memory.add("assistant", "Got it, solar panels.")
+
+        fake = FakeLLM([final("Here is the solar panel summary.")])
+        orch = Orchestrator(fake, self.memory, approval_store=self.store, ledger=self.ledger)
+        orch._execute_tool = lambda _tool, _name, _args, _confirm: "solar search result"
+        adapter = PaimonWorkerAdapter(orch, self.ledger)
+        self.ledger.create_task("Search", task_id="task-1")
+        self.ledger.append_event("task-1", "worker.input", {"prompt": "Look up efficiency stats."})
+        approval = self.store.create_pending(
+            "web_search", {"query": "solar panel efficiency"}, RiskTier.APPROVAL_REQUIRED, task_id="task-1",
+        )
+
+        result = adapter.resume_approval(ApprovalResume(task_id="task-1", approval_id=approval.id, approved=True))
+
+        self.assertEqual(result.state, COMPLETE)
+        sent = fake.calls[0][1:]
+        self.assertEqual(sent[0], {"role": "user", "content": "Remember we are researching solar panels."})
+        self.assertEqual(sent[1], {"role": "assistant", "content": "Got it, solar panels."})
+        self.assertEqual(sent[2], {"role": "user", "content": "Look up efficiency stats."})
+        self.assertEqual(
+            self.memory.messages()[-2:],
+            [
+                {"role": "user", "content": "Look up efficiency stats."},
+                {"role": "assistant", "content": "Here is the solar panel summary."},
+            ],
+        )
+
+    def test_memory_messages_reloads_cross_process_writes_from_disk(self):
+        reader = Memory(self.memory.dir)
+        self.assertEqual(reader.messages(), [])
+
+        writer = Memory(self.memory.dir)
+        writer.add("user", "from child")
+        writer.add("assistant", "reply from child")
+
+        self.assertEqual(
+            reader.messages(),
+            [
+                {"role": "user", "content": "from child"},
+                {"role": "assistant", "content": "reply from child"},
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

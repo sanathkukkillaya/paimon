@@ -58,6 +58,18 @@ class LocalPaimonApi:
                     "links": [{"name": str(link.name), "url": str(link.url)} for link in links],
                     "notice": str(getattr(realm, "notice", "") or ""),
                 })
+            if method == "GET" and parts == ["conversation"]:
+                memory = self._memory()
+                messages = memory.messages() if memory is not None else []
+                return ApiResponse(200, {"messages": [
+                    {"role": str(item.get("role", "")), "content": str(item.get("content", ""))}
+                    for item in messages
+                ]})
+            if method == "POST" and parts == ["conversation", "reset"]:
+                memory = self._memory()
+                if memory is not None:
+                    memory.reset()
+                return ApiResponse(200, {"messages": []})
             if method == "GET" and parts == ["tasks"]:
                 ledger = getattr(self.worker, "ledger", None)
                 if ledger is None:
@@ -103,6 +115,12 @@ class LocalPaimonApi:
             return ApiResponse(400, {"error": str(exc)})
 
         return ApiResponse(404, {"error": "not found"})
+
+    def _memory(self):
+        memory = getattr(self.worker, "memory", None)
+        if memory is None:
+            memory = getattr(getattr(self.worker, "orchestrator", None), "memory", None)
+        return memory
 
     def _authorized(self, headers: dict) -> bool:
         for key, value in headers.items():

@@ -75,9 +75,10 @@ class PaimonWorkerAdapter:
             self.ledger.set_task_state(task.id, COMPLETE)
             return WorkerResult(task.id, WORKER_COMPLETE, answer)
 
+        prior = self.orchestrator.memory.messages() if self.orchestrator.memory is not None else []
         try:
             answer = self.orchestrator.execute_turn(
-                [{"role": "user", "content": request.prompt}],
+                prior + [{"role": "user", "content": request.prompt}],
                 allowed_tools=allowed_tools,
                 task_id=task.id,
                 stop_on_approval=True,
@@ -86,7 +87,7 @@ class PaimonWorkerAdapter:
             self.ledger.set_task_state(task.id, FAILED, {"error": str(exc)})
             return WorkerResult(task.id, FAILED, str(exc))
 
-        return self._finish_turn(task.id, answer)
+        return self._finish_turn(task.id, answer, user_prompt=request.prompt)
 
     def status(self, task_id: str) -> WorkerResult:
         task = self.ledger.get_task(task_id)
@@ -172,7 +173,9 @@ class PaimonWorkerAdapter:
             "result": result,
         })
         events = self.ledger.list_events(resume.task_id)
-        working = [{"role": "user", "content": str(original.get("prompt", ""))}]
+        prior = self.orchestrator.memory.messages() if self.orchestrator.memory is not None else []
+        original_prompt = str(original.get("prompt", ""))
+        working = prior + [{"role": "user", "content": original_prompt}]
         for event in events:
             if event.type != "worker.approved_tool_result":
                 continue
@@ -194,9 +197,21 @@ class PaimonWorkerAdapter:
             self.ledger.append_event(resume.task_id, "worker.failed", {"error": str(exc)})
             self.ledger.set_task_state(resume.task_id, FAILED, {"error": str(exc)})
             return WorkerResult(resume.task_id, FAILED, str(exc))
-        return self._finish_turn(resume.task_id, answer, {"approval_id": resume.approval_id})
+        return self._finish_turn(
+            resume.task_id,
+            answer,
+            {"approval_id": resume.approval_id},
+            user_prompt=original_prompt,
+        )
 
-    def _finish_turn(self, task_id: str, answer: str, state_payload: dict | None = None) -> WorkerResult:
+    def _finish_turn(
+        self,
+        task_id: str,
+        answer: str,
+        state_payload: dict | None = None,
+        *,
+        user_prompt: str | None = None,
+    ) -> WorkerResult:
         """Preserve waiting/terminal states set during the turn before completing."""
         current = self.ledger.get_task(task_id)
         if current and current.state == WAITING_APPROVAL:
@@ -204,6 +219,9 @@ class PaimonWorkerAdapter:
         if current and current.state in (CANCELED, FAILED, NEEDS_ATTENTION):
             return WorkerResult(task_id, current.state, answer)
 
+        if self.orchestrator.memory is not None and user_prompt is not None:
+            self.orchestrator.memory.add("user", user_prompt)
+            self.orchestrator.memory.add("assistant", answer)
         self.ledger.append_event(task_id, "worker.completed", {"message": answer})
         self.ledger.set_task_state(task_id, COMPLETE, state_payload)
         return WorkerResult(task_id, WORKER_COMPLETE, answer)

@@ -112,6 +112,29 @@ async function connect(token, remember = false, preserveRememberedExpiry = false
   await refreshAll();
 }
 
+function renderConversation(messages) {
+  const root = $("conversation");
+  if (!root) return;
+  const nearBottom = root.scrollHeight - root.scrollTop - root.clientHeight < 40;
+  root.replaceChildren();
+  const clearBtn = $("clear-chat");
+  if (clearBtn) clearBtn.disabled = !messages.length;
+  if (!messages.length) {
+    root.append(element("p", "empty", "No messages yet."));
+    return;
+  }
+  for (const item of messages) {
+    const role = item.role === "user" ? "user" : "assistant";
+    const bubble = element("article", `message ${role}`);
+    bubble.append(
+      element("p", "message-role", role === "user" ? "You" : "Paimon"),
+      element("p", "message-body", String(item.content || "")),
+    );
+    root.append(bubble);
+  }
+  if (nearBottom) root.scrollTop = root.scrollHeight;
+}
+
 function renderTasks(tasks) {
   const root = $("tasks");
   root.replaceChildren();
@@ -196,7 +219,7 @@ function renderApprovals(items) {
 
 async function refreshAll() {
   try {
-    const [tasks, approvals] = await Promise.all([api("/tasks"), api("/approvals")]);
+    const [tasks, approvals, conversation] = await Promise.all([api("/tasks"), api("/approvals"), api("/conversation")]);
     const taskItems = tasks.tasks || [];
     const running = taskItems.filter((task) => task.state === "running");
     const progress = await Promise.all(running.map(async (task) => {
@@ -209,6 +232,7 @@ async function refreshAll() {
     const completedNow = taskItems.filter((task) =>
       task.state === "complete" && session.taskStates.get(task.task_id) !== "complete");
     for (const task of taskItems) session.taskStates.set(task.task_id, task.state);
+    renderConversation(conversation.messages || []);
     renderTasks(taskItems);
     renderApprovals(approvals.approvals || []);
     if (completedNow.length) {
@@ -244,6 +268,21 @@ async function refreshActive() {
   } catch (_) { /* The next refresh will report connection state. */ }
 }
 
+async function clearConversation() {
+  const button = $("clear-chat");
+  if (button) button.disabled = true;
+  $("task-error").textContent = "";
+  try {
+    const data = await api("/conversation/reset", { method: "POST" });
+    renderConversation(data.messages || []);
+  } catch (error) {
+    if (error.message === "unauthorized") lock("Access token expired or invalid. Enter it again.");
+    else $("task-error").textContent = error.message;
+  } finally {
+    if (button) button.disabled = !$("conversation")?.querySelector(".message");
+  }
+}
+
 async function cancelTask(taskId) {
   try {
     await api(`/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST" });
@@ -266,6 +305,7 @@ $("login-form").addEventListener("submit", async (event) => {
 
 $("logout").addEventListener("click", () => lock());
 $("refresh").addEventListener("click", refreshAll);
+$("clear-chat").addEventListener("click", clearConversation);
 $("cancel-task").addEventListener("click", () => cancelTask(session.activeTask));
 $("task-form").addEventListener("submit", async (event) => {
   event.preventDefault();
