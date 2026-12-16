@@ -322,6 +322,7 @@ class Orchestrator:
         stream_callback: StreamCallback | None,
         allowed_tools: Iterable[str] | None = None,
         task_id: str | None = None,
+        stop_on_approval: bool = False,
     ) -> str:
         retried = False
 
@@ -376,6 +377,8 @@ class Orchestrator:
                 result = self._run_tool(name, args, confirm, allowed_tools=allowed_tools, task_id=task_id)
                 if on_tool:
                     on_tool(name, args, result)
+                if stop_on_approval and result.startswith("WAITING_APPROVAL ["):
+                    return result
                 report_progress(f"{name} finished; summarizing result...", "summarizing", name)
                 working += [
                     {"role": "assistant", "content": raw},
@@ -400,6 +403,7 @@ class Orchestrator:
         stream_callback: StreamCallback | None = None,
         allowed_tools: Iterable[str] | None = None,
         task_id: str | None = None,
+        stop_on_approval: bool = False,
     ) -> str:
         """One conversation turn using persistent memory (Phase 7)."""
         if self.memory:
@@ -416,6 +420,7 @@ class Orchestrator:
                 stream_callback,
                 allowed_tools=allowed_tools,
                 task_id=task_id,
+                stop_on_approval=stop_on_approval,
             )
             or "(no response)"
         )
@@ -431,6 +436,7 @@ class Orchestrator:
         confirm: Confirm | None = None,
         allowed_tools: Iterable[str] | None = None,
         task_id: str | None = None,
+        stop_on_approval: bool = False,
     ) -> str:
         """Stateless turn on a caller-managed history (Antigravity-compatible).
 
@@ -456,6 +462,7 @@ class Orchestrator:
             stream_callback,
             allowed_tools=allowed_tools,
             task_id=task_id,
+            stop_on_approval=stop_on_approval,
         )
 
     # Claude-repo compatibility: `handle` was Codex's entry; keep alias.

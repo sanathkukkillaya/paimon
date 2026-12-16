@@ -343,6 +343,55 @@ class OrchestratorTests(unittest.TestCase):
         self.assertEqual(history, [{"role": "user", "content": "hi"}])
         self.assertEqual(self.memory.messages(), [])
 
+    def test_stop_on_approval_pauses_after_first_llm_call(self):
+        orch, fake, store, ledger = self.make_managed_with_ledger(
+            tool_call("web_search", query="blocked"),
+            final("Should not run second LLM call."),
+        )
+        task = ledger.create_task("Search", realm="personal")
+        seen_tools = []
+        statuses = []
+
+        out = orch.respond(
+            "search",
+            on_tool=lambda name, args, res: seen_tools.append((name, args, res)),
+            status_callback=statuses.append,
+            task_id=task.id,
+            stop_on_approval=True,
+        )
+
+        self.assertTrue(out.startswith("WAITING_APPROVAL ["))
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(len(seen_tools), 1)
+        self.assertEqual(seen_tools[0][0], "web_search")
+        self.assertEqual(ledger.get_task(task.id).state, WAITING_APPROVAL)
+        self.assertEqual(len(store.list(status=PENDING)), 1)
+        stages = [
+            event.payload["stage"]
+            for event in ledger.list_events(task.id)
+            if event.type == "worker.progress"
+        ]
+        self.assertEqual(stages, ["thinking", "tool"])
+        self.assertNotIn("web_search finished; summarizing result...", statuses)
+
+    def test_execute_turn_stop_on_approval_pauses_after_first_llm_call(self):
+        orch, fake, store, ledger = self.make_managed_with_ledger(
+            tool_call("web_search", query="blocked"),
+            final("Should not run second LLM call."),
+        )
+        task = ledger.create_task("Search", realm="personal")
+
+        out = orch.execute_turn(
+            [{"role": "user", "content": "search"}],
+            task_id=task.id,
+            stop_on_approval=True,
+        )
+
+        self.assertTrue(out.startswith("WAITING_APPROVAL ["))
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(ledger.get_task(task.id).state, WAITING_APPROVAL)
+        self.assertEqual(len(store.list(status=PENDING)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

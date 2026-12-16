@@ -71,15 +71,62 @@ class PaimonWorkerAdapterTests(unittest.TestCase):
         self.assertNotIn("web_search", fake.calls[0][0]["content"])
 
     def test_submit_waits_on_task_linked_approval(self):
-        adapter, _ = self.make_adapter(tool_call("web_search", query="blocked"), final("waiting"))
+        adapter, fake = self.make_adapter(tool_call("web_search", query="blocked"), final("waiting"))
 
         result = adapter.submit(WorkerRequest(task_id="task-1", prompt="search"))
 
         self.assertEqual(result.state, WAITING_APPROVAL)
+        self.assertIn("WAITING_APPROVAL [", result.message)
+        self.assertEqual(len(fake.calls), 1)
         self.assertEqual(self.ledger.get_task("task-1").state, WAITING_APPROVAL)
         pending = self.store.list(status=PENDING)
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0].task_id, "task-1")
+
+    def test_submit_does_not_overwrite_canceled_task_to_complete(self):
+        adapter, fake = self.make_adapter(final("done"))
+        original_get_response = fake.get_response
+
+        def cancel_mid_turn(messages):
+            adapter.cancel("task-1")
+            return original_get_response(messages)
+
+        fake.get_response = cancel_mid_turn
+
+        result = adapter.submit(WorkerRequest(task_id="task-1", prompt="hello"))
+
+        self.assertEqual(result.state, "canceled")
+        self.assertEqual(self.ledger.get_task("task-1").state, "canceled")
+        self.assertNotIn("worker.completed", [event.type for event in adapter.events("task-1")])
+
+    def test_resume_approval_stops_after_one_llm_call_on_followup_approval(self):
+        fake = FakeLLM([
+            tool_call("web_search", query="follow-up"),
+            final("Should not reach second LLM call."),
+        ])
+        orch = Orchestrator(
+            fake, self.memory, approval_store=self.store, ledger=self.ledger,
+        )
+        orch._execute_tool = lambda _tool, _name, _args, _confirm: "initial search result"
+        adapter = PaimonWorkerAdapter(orch, self.ledger)
+        self.ledger.create_task("Search", task_id="task-1")
+        self.ledger.append_event("task-1", "worker.input", {"prompt": "search"})
+        initial = self.store.create_pending(
+            "web_search", {"query": "first"}, RiskTier.APPROVAL_REQUIRED, task_id="task-1",
+        )
+
+        result = adapter.resume_approval(
+            ApprovalResume(task_id="task-1", approval_id=initial.id, approved=True),
+        )
+
+        self.assertEqual(result.state, WAITING_APPROVAL)
+        self.assertIn("WAITING_APPROVAL [", result.message)
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(self.ledger.get_task("task-1").state, WAITING_APPROVAL)
+        pending = self.store.list(status=PENDING)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0].args, {"query": "follow-up"})
+        self.assertNotIn("worker.completed", [event.type for event in adapter.events("task-1")])
 
     def test_status_reports_running_task(self):
         self.ledger.create_task("manual", task_id="task-1")

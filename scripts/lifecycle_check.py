@@ -77,6 +77,9 @@ class LifecycleCheck:
         return self.expect("GET", f"/tasks/{quote(task_id, safe='')}/events")["events"]
 
     def pending_approval(self, task_id: str, deadline: float) -> dict:
+        approval_interval = min(self.args.poll_interval, 2.5)
+        task_interval = max(self.args.poll_interval, 5.0)
+        last_task_check: float | None = None
         while time.monotonic() < deadline:
             pending = self.expect("GET", "/approvals").get("approvals", [])
             found = next((item for item in pending if item.get("task_id") == task_id), None)
@@ -85,14 +88,15 @@ class LifecycleCheck:
                 # changes, so observing it can race the WAITING_APPROVAL write.
                 self.wait_state(task_id, {"waiting_approval"}, deadline)
                 return found
-            task = self.get_task(task_id)
-            if task.get("message") == "unknown task":
-                time.sleep(self.args.poll_interval)
-                continue
-            state = task.get("state")
-            if state in {"complete", "failed", "canceled", "needs_attention"}:
-                raise RuntimeError(f"task reached {state} before requesting approval")
-            time.sleep(self.args.poll_interval)
+            now = time.monotonic()
+            if last_task_check is None or (now - last_task_check) >= task_interval:
+                last_task_check = now
+                task = self.get_task(task_id)
+                if task.get("message") != "unknown task":
+                    state = task.get("state")
+                    if state in {"complete", "failed", "canceled", "needs_attention"}:
+                        raise RuntimeError(f"task reached {state} before requesting approval")
+            time.sleep(approval_interval)
         raise TimeoutError("timed out waiting for an approval request")
 
     def wait_state(self, task_id: str, wanted: set[str], deadline: float) -> dict:
@@ -115,6 +119,11 @@ class LifecycleCheck:
         record = next((row for row in records if row.get("id") == approval_id), None)
         return str(record.get("status")) if record else None
 
+    def _checked_file_hint(self, record_status: str | None) -> str:
+        if record_status is None and self.args.approvals_file:
+            return f" (checked {self.args.approvals_file})"
+        return ""
+
     def assert_consumption(self, task_id: str, approval_id: str) -> None:
         events = self.get_events(task_id)
         consumed = [e for e in events if e.get("type") == "approval.executed"]
@@ -128,7 +137,8 @@ class LifecycleCheck:
             raise AssertionError(f"expected one approved tool result event; got {len(results)}")
         record_status = self.approval_record_status(approval_id)
         if self.args.approvals_file and record_status != "executed":
-            raise AssertionError(f"approval record status was {record_status!r}, expected 'executed'")
+            hint = self._checked_file_hint(record_status)
+            raise AssertionError(f"approval record status was {record_status!r}, expected 'executed'{hint}")
 
     def scenario_approval_resume(self) -> str:
         task_id = self.task_id("approve")
@@ -140,10 +150,19 @@ class LifecycleCheck:
                                        {"task_id": task_id, "approved": True})
         if status != 200:
             raise RuntimeError(f"approval resume returned HTTP {status}")
-        final = payload.get("task", {}).get("state")
+        task_payload = payload.get("task", {})
+        final = task_payload.get("state")
         if final == "running":
-            final = self.wait_state(task_id, {"complete", "failed", "waiting_approval", "needs_attention"},
-                                    time.monotonic() + self.args.scenario_timeout).get("state")
+            task_payload = self.wait_state(
+                task_id,
+                {"complete", "failed", "canceled", "waiting_approval", "needs_attention"},
+                time.monotonic() + self.args.scenario_timeout,
+            )
+            final = task_payload.get("state")
+        if final in {"failed", "canceled", "needs_attention"}:
+            raise AssertionError(
+                f"approval resume ended in {final!r}: {task_payload.get('message', '')}"
+            )
         if future.done():
             future.result()
         self.assert_consumption(task_id, approval["approval_id"])
@@ -181,7 +200,8 @@ class LifecycleCheck:
         if self.args.approvals_file:
             record_status = self.approval_record_status(approval["approval_id"])
             if record_status != "rejected":
-                raise AssertionError(f"approval record status was {record_status!r}, expected 'rejected'")
+                hint = self._checked_file_hint(record_status)
+                raise AssertionError(f"approval record status was {record_status!r}, expected 'rejected'{hint}")
 
     def scenario_cancellation(self) -> None:
         task_id = self.task_id("cancel")
@@ -238,7 +258,8 @@ class LifecycleCheck:
         if self.args.approvals_file:
             record_status = self.approval_record_status(approval["approval_id"])
             if record_status != "pending":
-                raise AssertionError(f"expired approval should remain pending; got {record_status!r}")
+                hint = self._checked_file_hint(record_status)
+                raise AssertionError(f"expired approval should remain pending; got {record_status!r}{hint}")
         # The expiry assertion is complete. Reject the now-expired request so
         # it does not remain as a misleading approval card in the PWA.
         cleanup_status, cleanup_payload = self.request(
@@ -250,7 +271,8 @@ class LifecycleCheck:
         if self.args.approvals_file:
             record_status = self.approval_record_status(approval["approval_id"])
             if record_status != "rejected":
-                raise AssertionError(f"expired approval cleanup status was {record_status!r}, expected 'rejected'")
+                hint = self._checked_file_hint(record_status)
+                raise AssertionError(f"expired approval cleanup status was {record_status!r}, expected 'rejected'{hint}")
 
     def run(self) -> int:
         status, realm_info = self.request("GET", "/realm")

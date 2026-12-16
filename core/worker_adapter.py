@@ -9,7 +9,7 @@ import json
 from typing import Iterable
 
 from celestia.approvals import APPROVED, EXECUTED, PENDING
-from celestia.ledger import CANCELED, COMPLETE, FileLedger
+from celestia.ledger import CANCELED, COMPLETE, NEEDS_ATTENTION, FileLedger
 from celestia.worker import (
     CANCELED as WORKER_CANCELED,
     COMPLETE as WORKER_COMPLETE,
@@ -80,18 +80,13 @@ class PaimonWorkerAdapter:
                 [{"role": "user", "content": request.prompt}],
                 allowed_tools=allowed_tools,
                 task_id=task.id,
+                stop_on_approval=True,
             )
         except Exception as exc:  # noqa: BLE001 - worker failures become task state
             self.ledger.set_task_state(task.id, FAILED, {"error": str(exc)})
             return WorkerResult(task.id, FAILED, str(exc))
 
-        current = self.ledger.get_task(task.id)
-        if current and current.state == WAITING_APPROVAL:
-            return WorkerResult(task.id, WAITING_APPROVAL, answer)
-
-        self.ledger.append_event(task.id, "worker.completed", {"message": answer})
-        self.ledger.set_task_state(task.id, COMPLETE)
-        return WorkerResult(task.id, WORKER_COMPLETE, answer)
+        return self._finish_turn(task.id, answer)
 
     def status(self, task_id: str) -> WorkerResult:
         task = self.ledger.get_task(task_id)
@@ -193,18 +188,25 @@ class PaimonWorkerAdapter:
                 working,
                 allowed_tools=allowed_tools,
                 task_id=resume.task_id,
+                stop_on_approval=True,
             )
         except Exception as exc:  # noqa: BLE001 - keep API failures visible in task state
             self.ledger.append_event(resume.task_id, "worker.failed", {"error": str(exc)})
             self.ledger.set_task_state(resume.task_id, FAILED, {"error": str(exc)})
             return WorkerResult(resume.task_id, FAILED, str(exc))
-        current = self.ledger.get_task(resume.task_id)
-        if current and current.state == WAITING_APPROVAL:
-            return WorkerResult(resume.task_id, WAITING_APPROVAL, answer)
+        return self._finish_turn(resume.task_id, answer, {"approval_id": resume.approval_id})
 
-        self.ledger.append_event(resume.task_id, "worker.completed", {"message": answer})
-        self.ledger.set_task_state(resume.task_id, COMPLETE, {"approval_id": resume.approval_id})
-        return WorkerResult(resume.task_id, WORKER_COMPLETE, answer)
+    def _finish_turn(self, task_id: str, answer: str, state_payload: dict | None = None) -> WorkerResult:
+        """Preserve waiting/terminal states set during the turn before completing."""
+        current = self.ledger.get_task(task_id)
+        if current and current.state == WAITING_APPROVAL:
+            return WorkerResult(task_id, WAITING_APPROVAL, answer)
+        if current and current.state in (CANCELED, FAILED, NEEDS_ATTENTION):
+            return WorkerResult(task_id, current.state, answer)
+
+        self.ledger.append_event(task_id, "worker.completed", {"message": answer})
+        self.ledger.set_task_state(task_id, COMPLETE, state_payload)
+        return WorkerResult(task_id, WORKER_COMPLETE, answer)
 
     def _ensure_task(self, request: WorkerRequest):
         task = self.ledger.get_task(request.task_id)
