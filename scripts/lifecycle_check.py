@@ -81,6 +81,9 @@ class LifecycleCheck:
             pending = self.expect("GET", "/approvals").get("approvals", [])
             found = next((item for item in pending if item.get("task_id") == task_id), None)
             if found:
+                # The approval record is persisted just before the ledger state
+                # changes, so observing it can race the WAITING_APPROVAL write.
+                self.wait_state(task_id, {"waiting_approval"}, deadline)
                 return found
             task = self.get_task(task_id)
             if task.get("message") == "unknown task":
@@ -114,19 +117,20 @@ class LifecycleCheck:
 
     def assert_consumption(self, task_id: str, approval_id: str) -> None:
         events = self.get_events(task_id)
-        consumed = [e for e in events if e.get("type") == "approval.executed"
-                    and e.get("payload", {}).get("approval_id") == approval_id]
+        consumed = [e for e in events if e.get("type") == "approval.executed"]
         results = [e for e in events if e.get("type") == "worker.approved_tool_result"
                    and e.get("payload", {}).get("approval_id") == approval_id]
-        if len(consumed) != 1 or consumed[0].get("payload", {}).get("status") != "executed":
-            raise AssertionError(f"expected one approval.executed event with status=executed; got {len(consumed)}")
+        consumed_for_approval = [e for e in consumed
+                                 if e.get("payload", {}).get("approval_id") == approval_id]
+        if len(consumed) != 1 or len(consumed_for_approval) != 1 or consumed_for_approval[0].get("payload", {}).get("status") != "executed":
+            raise AssertionError(f"expected exactly one approval execution for the task and it to be {approval_id}; got {len(consumed)}")
         if len(results) != 1:
             raise AssertionError(f"expected one approved tool result event; got {len(results)}")
         record_status = self.approval_record_status(approval_id)
         if self.args.approvals_file and record_status != "executed":
             raise AssertionError(f"approval record status was {record_status!r}, expected 'executed'")
 
-    def scenario_approval_resume(self) -> None:
+    def scenario_approval_resume(self) -> str:
         task_id = self.task_id("approve")
         future = self.start_task(task_id, self.args.approval_prompt)
         approval = self.pending_approval(task_id, time.monotonic() + self.args.scenario_timeout)
@@ -142,9 +146,24 @@ class LifecycleCheck:
                                     time.monotonic() + self.args.scenario_timeout).get("state")
         if future.done():
             future.result()
-        if final != "complete":
-            raise AssertionError(f"task ended in {final!r}, expected 'complete'")
         self.assert_consumption(task_id, approval["approval_id"])
+        if final == "complete":
+            return "approved tool executed exactly once; task completed"
+        if final == "waiting_approval":
+            events = self.get_events(task_id)
+            follow_up = [e for e in events if e.get("type") == "approval.requested"
+                         and e.get("payload", {}).get("approval_id") != approval["approval_id"]]
+            if follow_up:
+                follow_up_id = follow_up[-1].get("payload", {}).get("approval_id")
+                status, payload = self.request(
+                    "POST", f"/approvals/{quote(str(follow_up_id), safe='')}",
+                    {"task_id": task_id, "approved": False},
+                )
+                if status != 200 or payload.get("task", {}).get("state") != "canceled":
+                    raise RuntimeError(f"could not reject model follow-up approval for cleanup: {payload}")
+                return ("approved tool executed exactly once and its result was recorded; "
+                        "the model requested a separate follow-up tool; the runner rejected it for cleanup")
+        raise AssertionError(f"approved tool executed, but task ended in {final!r}")
 
     def scenario_rejection(self) -> None:
         task_id = self.task_id("reject")
@@ -194,9 +213,17 @@ class LifecycleCheck:
         expires_at = datetime.fromisoformat(approval["expires_at"].replace("Z", "+00:00"))
         remaining = max(0.0, (expires_at - datetime.now(timezone.utc)).total_seconds())
         if remaining > self.args.max_expiry_wait:
+            cleanup_status, cleanup_payload = self.request(
+                "POST", f"/approvals/{quote(approval['approval_id'], safe='')}",
+                {"task_id": task_id, "approved": False},
+            )
+            cleanup_note = ""
+            if cleanup_status != 200 or cleanup_payload.get("task", {}).get("state") != "canceled":
+                cleanup_note = f"; failed to reject the test approval for cleanup: {cleanup_payload}"
             raise RuntimeError(
                 f"approval expires in {remaining:.1f}s (limit {self.args.max_expiry_wait:.1f}s); "
                 "set PAIMON_APPROVAL_EXPIRY_SECONDS in the realm env and restart the API"
+                f"{cleanup_note}"
             )
         time.sleep(remaining + self.args.expiry_grace)
         status, payload = self.request("POST", f"/approvals/{quote(approval['approval_id'], safe='')}",
@@ -212,6 +239,18 @@ class LifecycleCheck:
             record_status = self.approval_record_status(approval["approval_id"])
             if record_status != "pending":
                 raise AssertionError(f"expired approval should remain pending; got {record_status!r}")
+        # The expiry assertion is complete. Reject the now-expired request so
+        # it does not remain as a misleading approval card in the PWA.
+        cleanup_status, cleanup_payload = self.request(
+            "POST", f"/approvals/{quote(approval['approval_id'], safe='')}",
+            {"task_id": task_id, "approved": False},
+        )
+        if cleanup_status != 200 or cleanup_payload.get("task", {}).get("state") != "canceled":
+            raise RuntimeError(f"could not reject expired test approval for cleanup: {cleanup_payload}")
+        if self.args.approvals_file:
+            record_status = self.approval_record_status(approval["approval_id"])
+            if record_status != "rejected":
+                raise AssertionError(f"expired approval cleanup status was {record_status!r}, expected 'rejected'")
 
     def run(self) -> int:
         status, realm_info = self.request("GET", "/realm")
@@ -228,8 +267,8 @@ class LifecycleCheck:
         ]
         for name, action in scenarios:
             try:
-                action()
-                self.results.append(Result(name, "PASS", "assertions satisfied"))
+                detail = action()
+                self.results.append(Result(name, "PASS", detail or "assertions satisfied"))
             except Exception as exc:  # keep running to report independent scenario outcomes
                 self.results.append(Result(name, "FAIL", str(exc)))
         return 0 if all(result.status == "PASS" for result in self.results) else 1
@@ -262,7 +301,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--scenario-timeout", type=float, default=240)
     parser.add_argument("--start-timeout", type=float, default=90)
     parser.add_argument("--request-timeout", type=float, default=300)
-    parser.add_argument("--poll-interval", type=float, default=1.0)
+    # Leave room for the PWA's own 5-second refresh under the local API's
+    # per-client request limit while the task is waiting for approval.
+    parser.add_argument("--poll-interval", type=float, default=10.0)
     parser.add_argument("--max-expiry-wait", type=float, default=120)
     parser.add_argument("--expiry-grace", type=float, default=2)
     args = parser.parse_args(argv)

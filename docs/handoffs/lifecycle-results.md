@@ -14,12 +14,25 @@ scenario. The runner checks one-time consumption through the API's
 `--approvals-file <path>` to also assert the durable record status directly.
 Tokens are read from arguments or environment, never included in the report.
 
+For the approval/resume scenario, a PASS confirms that the approved call was
+consumed once and its result was recorded. If the model asks for another tool
+approval after receiving that result, the run records PASS with a note and
+rejects the separate follow-up request so it does not leave a test approval
+card behind. Tool result text (including an empty or unavailable web-search
+result) is not judged for content by this lifecycle check. Polling defaults to
+10 seconds to leave room for the PWA's 5-second refresh under the local API
+request limit; `--poll-interval` can tune this for a quieter client
+environment.
+
 Approval expiry defaults to 15 minutes. For a quick expiry scenario, set
 `PAIMON_APPROVAL_EXPIRY_SECONDS=10` in that realm's env file and restart its API
 before running. The runner reads the actual `expires_at` returned by the API,
 waits through it, then confirms approval fails and no execution event exists.
 `--max-expiry-wait` limits how long it will wait; an over-limit expiry is
-reported as a failure with setup guidance.
+reported as a failure with setup guidance. The test request is rejected for
+cleanup when the configured expiry exceeds the wait limit, and an expired
+request is rejected after the expiry assertion succeeds, so test approvals do
+not remain in the PWA queue.
 
 ## Manual crash safety scenarios
 
@@ -66,3 +79,98 @@ submitted, so these are environment issues rather than scenario failures.
 The approval, rejection, cancellation, expiry, and crash-safety scenarios
 remain unobserved in this attempt. The crash-safety steps above are manual and
 were not performed.
+
+## Run 2026-12-16T16:41:53+05:30
+
+- Realm: `personal`
+- LLM profile: `your profile name`
+- Model: `your model name`
+- Result: **FAIL**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| API setup | FAIL | Issue: API realm is 'office', requested 'personal' |
+
+## Run 2026-12-16T16:43:20+05:30
+
+- Realm: `office`
+- LLM profile: `your profile name`
+- Model: `your model name`
+- Result: **FAIL**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Approval then resume | FAIL | Issue: task did not enter waiting_approval |
+| Rejection | FAIL | Issue: GET /tasks/lc-1797419574-f5c4d5a5-reject returned HTTP 429: rate limit exceeded |
+| Cancellation | FAIL | Issue: GET /tasks/lc-1797419574-f5c4d5a5-cancel returned HTTP 429: rate limit exceeded |
+| Approval expiry | FAIL | Issue: GET /approvals returned HTTP 429: rate limit exceeded |
+
+## Run 2026-12-16T16:48:18+05:30
+
+- Realm: `office`
+- LLM profile: `Ollama office`
+- Model: `gemma4:12b`
+- Result: **FAIL**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Approval then resume | FAIL | Issue: task did not enter waiting_approval |
+| Rejection | FAIL | Issue: GET /tasks/lc-1797419871-b549f183-reject returned HTTP 429: rate limit exceeded |
+| Cancellation | FAIL | Issue: GET /tasks/lc-1797419871-b549f183-cancel returned HTTP 429: rate limit exceeded |
+| Approval expiry | FAIL | Issue: GET /approvals returned HTTP 429: rate limit exceeded |
+
+## Run 2026-12-16T16:58:35+05:30
+
+- Realm: `office`
+- LLM profile: `Ollama office`
+- Model: `gemma4:12b`
+- Result: **FAIL**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Approval then resume | FAIL | Issue: GET /approvals returned HTTP 429: rate limit exceeded |
+| Rejection | FAIL | Issue: GET /approvals returned HTTP 429: rate limit exceeded |
+| Cancellation | FAIL | Issue: GET /tasks/lc-1797420487-c561add4-cancel returned HTTP 429: rate limit exceeded |
+| Approval expiry | FAIL | Issue: GET /approvals returned HTTP 429: rate limit exceeded |
+
+## Run 2026-12-16T17:10:41+05:30
+
+- Realm: `office`
+- LLM profile: `Ollama office`
+- Model: `gemma4:12b`
+- Result: **FAIL**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Approval then resume | FAIL | Issue: task did not enter waiting_approval |
+| Rejection | FAIL | Issue: task reached canceled before requesting approval |
+| Cancellation | PASS | assertions satisfied |
+| Approval expiry | FAIL | Issue: task reached canceled before requesting approval |
+
+## Run 2026-12-16T17:17:56+05:30
+
+- Realm: `office`
+- LLM profile: `Ollama office`
+- Model: `gemma4:12b`
+- Result: **FAIL**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Approval then resume | FAIL | Issue: task did not enter waiting_approval |
+| Rejection | FAIL | Issue: approval record status was None, expected 'rejected' |
+| Cancellation | PASS | assertions satisfied |
+| Approval expiry | FAIL | Issue: approval expires in 896.0s (limit 120.0s); set PAIMON_APPROVAL_EXPIRY_SECONDS in the realm env and restart the API |
+
+## Run 2026-12-16T17:37:42+05:30
+
+- Realm: `office`
+- LLM profile: `Ollama office`
+- Model: `gemma4:12b`
+- Result: **FAIL**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Approval then resume | FAIL | Issue: expected exactly one approval execution for the task and it to be 7b25201cbca1; got 0 |
+| Rejection | FAIL | Issue: approval record status was None, expected 'rejected' |
+| Cancellation | PASS | assertions satisfied |
+| Approval expiry | FAIL | Issue: expired approval should remain pending; got None |

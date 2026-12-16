@@ -52,16 +52,17 @@ if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
     throw "Realm config not found: .env.$Realm"
 }
 
-$log = [System.IO.File]::ReadAllText($ResolvedLogPath)
-$urlMatch = [regex]::Match($log, 'https://[a-zA-Z0-9-]+\.trycloudflare\.com(?![a-zA-Z0-9.-])')
-if (-not $urlMatch.Success) {
+$log = Get-Content -LiteralPath $ResolvedLogPath -Raw -ErrorAction Stop
+$urlMatches = [regex]::Matches($log, 'https://[a-zA-Z0-9-]+\.trycloudflare\.com(?![a-zA-Z0-9.-])')
+if ($urlMatches.Count -eq 0) {
     throw 'No HTTPS quick-tunnel URL was found in the cloudflared log.'
 }
-$tunnelUrl = $urlMatch.Value
+$tunnelUrl = $urlMatches[$urlMatches.Count - 1].Value
 $uri = $null
 if (-not [Uri]::TryCreate($tunnelUrl, [UriKind]::Absolute, [ref]$uri) -or
     $uri.Scheme -ne 'https' -or
     $uri.Host -notmatch '^[a-zA-Z0-9-]+\.trycloudflare\.com$' -or
+    $uri.Host -ieq 'api.trycloudflare.com' -or
     $uri.AbsolutePath -ne '/' -or $uri.Query -or $uri.Fragment) {
     throw 'The captured URL failed HTTPS trycloudflare.com validation.'
 }
@@ -76,7 +77,7 @@ if ($keyMatches.Count -ne 1) {
 $newValue = if ($Key -eq 'LLM_BASE_URL') {
     "$tunnelUrl/v1"
 } else {
-    $links = @($keyMatches[0].Groups[1].Value.Trim().Trim('"').Trim("'").Split(','))
+    $links = @($keyMatches[0].Groups[1].Value.Trim().Trim('"').Trim("'").Split(';'))
     $linkMatches = @()
     for ($i = 0; $i -lt $links.Count; $i++) {
         if ($links[$i].Trim() -match "^$([regex]::Escape($LinkRealm))=") { $linkMatches += $i }
@@ -85,7 +86,7 @@ $newValue = if ($Key -eq 'LLM_BASE_URL') {
         throw "Expected exactly one $LinkRealm entry in PAIMON_REALM_LINKS; found $($linkMatches.Count)."
     }
     $links[$linkMatches[0]] = "$LinkRealm=$tunnelUrl/"
-    $links -join ','
+    $links -join ';'
 }
 
 $replacement = "$Key=$newValue"

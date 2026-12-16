@@ -85,7 +85,7 @@ class SubprocessWorkerTests(unittest.TestCase):
         root = Path(self.tmp.name).resolve()
         env = build_realm_environment(self.config, {
             "PATH": "system-path", "LLM_API_KEY": "parent-secret", "GROQ_API_KEY": "parent-secret",
-            "ALLOWED_APPS": "*", "KEEP_ME": "yes",
+            "ALLOWED_APPS": "*", "PAIMON_APPROVAL_EXPIRY_SECONDS": "10", "KEEP_ME": "yes",
         })
 
         self.assertEqual(env["PATH"], "system-path")
@@ -93,6 +93,7 @@ class SubprocessWorkerTests(unittest.TestCase):
         self.assertNotIn("LLM_API_KEY", env)
         self.assertNotIn("GROQ_API_KEY", env)
         self.assertNotIn("ALLOWED_APPS", env)
+        self.assertNotIn("PAIMON_APPROVAL_EXPIRY_SECONDS", env)
         self.assertEqual(Path(env["PAIMON_ENV_FILE"]).resolve(), root / ".env.personal")
         self.assertEqual(Path(env["PAIMON_DATA_DIR"]).resolve(), root / "data-personal")
         self.assertEqual(Path(env["PAIMON_SKILLS_DIR"]).resolve(), root / "skills-personal")

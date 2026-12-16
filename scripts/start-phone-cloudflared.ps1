@@ -161,12 +161,13 @@ Write-Output "Paimon PWA server ready on http://127.0.0.1:$Port/"
 
 # --- Start cloudflared tunnel ---
 $TunnelLogPath = Join-Path $LogDir "cloudflared.log"
+$TunnelStdoutLogPath = Join-Path $LogDir "cloudflared-stdout.log"
 $CfProc = Start-Process `
     -FilePath $cloudflared.Source `
     -ArgumentList @("tunnel", "--url", "http://127.0.0.1:$Port") `
     -WorkingDirectory $Root `
     -WindowStyle Hidden `
-    -RedirectStandardOutput $TunnelLogPath `
+    -RedirectStandardOutput $TunnelStdoutLogPath `
     -RedirectStandardError $TunnelLogPath `
     -PassThru
 

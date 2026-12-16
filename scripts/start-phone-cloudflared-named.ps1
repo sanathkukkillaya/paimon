@@ -199,6 +199,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # --- Run the named tunnel ---
 $TunnelLogPath = Join-Path $LogDir "cloudflared-named.log"
+$TunnelStdoutLogPath = Join-Path $LogDir "cloudflared-named-stdout.log"
 Write-Output ""
 Write-Output "=============================================="
 Write-Output "  STABLE PHONE URL: https://$Domain/"
@@ -217,7 +218,7 @@ $CfProc = Start-Process `
     -ArgumentList @("tunnel", "run", $TunnelName) `
     -WorkingDirectory $Root `
     -WindowStyle Hidden `
-    -RedirectStandardOutput $TunnelLogPath `
+    -RedirectStandardOutput $TunnelStdoutLogPath `
     -RedirectStandardError $TunnelLogPath `
     -PassThru
 
