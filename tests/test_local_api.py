@@ -295,6 +295,33 @@ class LocalApiTests(unittest.TestCase):
         )
         self.assertEqual(duplicate.status, 409)
 
+    def test_state_and_facts_routes_consolidate_realm_views(self):
+        api, managed = self.build_api(final("Hello creator!"))
+        managed.memory.add_fact("Creator uses Neovim.")
+        proposal = managed.memory.propose_fact("Creator likes dark mode.")
+        api.handle("POST", "/tasks", headers=self.auth(), body=json.dumps({"task_id": "t1", "prompt": "Hi"}))
+
+        self.assertEqual(api.handle("GET", "/state", headers={}).status, 401)
+        self.assertEqual(api.handle("GET", "/facts", headers={}).status, 401)
+
+        state = api.handle("GET", "/state", headers=self.auth())
+        self.assertEqual(state.status, 200)
+        self.assertEqual(len(state.body["tasks"]), 1)
+        self.assertEqual(state.body["approvals"], [])
+        self.assertEqual([p["id"] for p in state.body["proposals"]], [proposal["id"]])
+        self.assertEqual(state.body["facts"], ["Creator uses Neovim."])
+        self.assertEqual(
+            state.body["messages"],
+            [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello creator!"},
+            ],
+        )
+
+        facts = api.handle("GET", "/facts", headers=self.auth())
+        self.assertEqual(facts.status, 200)
+        self.assertEqual(facts.body, {"facts": ["Creator uses Neovim."]})
+
 
 if __name__ == "__main__":
     unittest.main()

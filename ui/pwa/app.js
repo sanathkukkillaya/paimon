@@ -273,13 +273,8 @@ function renderFactProposals(items) {
 
 async function refreshAll() {
   try {
-    const [tasks, approvals, proposals, conversation] = await Promise.all([
-      api("/tasks"),
-      api("/approvals"),
-      api("/facts/proposals"),
-      api("/conversation"),
-    ]);
-    const taskItems = tasks.tasks || [];
+    const state = await api("/state");
+    const taskItems = state.tasks || [];
     const running = taskItems.filter((task) => task.state === "running");
     const progress = await Promise.all(running.map(async (task) => {
       try {
@@ -291,10 +286,10 @@ async function refreshAll() {
     const completedNow = taskItems.filter((task) =>
       task.state === "complete" && session.taskStates.get(task.task_id) !== "complete");
     for (const task of taskItems) session.taskStates.set(task.task_id, task.state);
-    renderConversation(conversation.messages || []);
+    renderConversation(state.messages || []);
     renderTasks(taskItems);
-    renderApprovals(approvals.approvals || []);
-    renderFactProposals(proposals.proposals || []);
+    renderApprovals(state.approvals || []);
+    renderFactProposals(state.proposals || []);
     if (completedNow.length) {
       const latest = completedNow.sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
       const card = [...$("tasks").children].find((node) => node.dataset.taskId === latest.task_id);

@@ -109,7 +109,8 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
             self.send_error(405)
 
         def _dispatch(self):
-            route = urlsplit(self.path).path
+            parsed = urlsplit(self.path)
+            route = parsed.path
             if self.command == "GET" and route in ("/", "/index.html", "/app.js", "/progress.js", "/styles.css", "/progress.css", "/manifest.webmanifest", "/sw.js", "/icon.svg"):
                 if not _pwa_enabled(api):
                     self._send_json(404, b'{"error":"PWA is disabled for this realm"}')
@@ -137,6 +138,8 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
                 return
             body = self.rfile.read(length) if length else b""
             api_path = route[4:] or "/"
+            if parsed.query:
+                api_path = f"{api_path}?{parsed.query}"
             try:
                 if guard is not None:
                     guard.audit(peer, self.command, self._audit_route(api_path), 0)

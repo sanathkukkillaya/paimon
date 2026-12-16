@@ -226,6 +226,24 @@ class LocalServerTests(unittest.TestCase):
             self.assertIn("/api/facts", audit)
             self.assertNotIn("sensitive-fact-proposal-payload", audit)
             self.assertNotIn("secret", audit)
+
+            all_req = urllib.request.Request(
+                base + "/api/facts/proposals?status=all",
+                headers={"Authorization": "Bearer secret"},
+            )
+            with urllib.request.urlopen(all_req, timeout=3) as resp:
+                all_listed = json.loads(resp.read())
+            self.assertEqual(len(all_listed["proposals"]), 1)
+            self.assertEqual(all_listed["proposals"][0]["status"], "approved")
+
+            state_req = urllib.request.Request(
+                base + "/api/state",
+                headers={"Authorization": "Bearer secret"},
+            )
+            with urllib.request.urlopen(state_req, timeout=3) as resp:
+                state_payload = json.loads(resp.read())
+            self.assertEqual(state_payload["facts"], ["sensitive-fact-proposal-payload"])
+            self.assertEqual(state_payload["proposals"], [])
         finally:
             server.shutdown()
             server.server_close()

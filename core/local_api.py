@@ -60,40 +60,27 @@ class LocalPaimonApi:
                     "links": [{"name": str(link.name), "url": str(link.url)} for link in links],
                     "notice": str(getattr(realm, "notice", "") or ""),
                 })
+            if method == "GET" and parts == ["state"]:
+                return ApiResponse(200, {
+                    "tasks": self._tasks_list(),
+                    "approvals": self._pending_approvals_list(),
+                    "proposals": self._fact_proposals_list("pending"),
+                    "facts": self._facts_list(),
+                    "messages": self._conversation_list(),
+                })
             if method == "GET" and parts == ["conversation"]:
-                memory = self._memory()
-                messages = memory.messages() if memory is not None else []
-                return ApiResponse(200, {"messages": [
-                    {"role": str(item.get("role", "")), "content": str(item.get("content", ""))}
-                    for item in messages
-                ]})
+                return ApiResponse(200, {"messages": self._conversation_list()})
             if method == "POST" and parts == ["conversation", "reset"]:
                 memory = self._memory()
                 if memory is not None:
                     memory.reset()
                 return ApiResponse(200, {"messages": []})
+            if method == "GET" and parts == ["facts"]:
+                return ApiResponse(200, {"facts": self._facts_list()})
             if method == "GET" and parts == ["tasks"]:
-                ledger = getattr(self.worker, "ledger", None)
-                if ledger is None:
-                    ledger = getattr(getattr(self.worker, "orchestrator", None), "ledger", None)
-                tasks = ledger.list_tasks() if ledger is not None else []
-                return ApiResponse(200, {"tasks": [
-                    {"task_id": task.id, "title": task.title, "realm": task.realm,
-                     "state": task.state, "created_at": task.created_at,
-                     "updated_at": task.updated_at}
-                    for task in tasks
-                ]})
+                return ApiResponse(200, {"tasks": self._tasks_list()})
             if method == "GET" and parts == ["approvals"]:
-                store = getattr(self.worker, "approvals", None)
-                if store is None:
-                    store = getattr(getattr(self.worker, "orchestrator", None), "approval_store", None)
-                pending = store.list(status="pending") if store is not None else []
-                return ApiResponse(200, {"approvals": [
-                    {"approval_id": item.id, "task_id": item.task_id, "tool": item.tool,
-                     "args": item.args, "summary": item.summary, "risk": item.risk,
-                     "created_at": item.created_at, "expires_at": item.expires_at}
-                    for item in pending
-                ]})
+                return ApiResponse(200, {"approvals": self._pending_approvals_list()})
             if method == "GET" and parts == ["facts", "proposals"]:
                 return self._list_fact_proposals(query)
             if method == "POST" and len(parts) == 3 and parts[0] == "facts" and parts[1] == "proposals":
@@ -127,6 +114,71 @@ class LocalPaimonApi:
         if memory is None:
             memory = getattr(getattr(self.worker, "orchestrator", None), "memory", None)
         return memory
+
+    def _conversation_list(self) -> list[dict]:
+        memory = self._memory()
+        messages = memory.messages() if memory is not None else []
+        return [
+            {"role": str(item.get("role", "")), "content": str(item.get("content", ""))}
+            for item in messages
+        ]
+
+    def _facts_list(self) -> list[str]:
+        memory = self._memory()
+        facts = memory.facts() if memory is not None else []
+        return [str(fact) for fact in facts]
+
+    def _tasks_list(self) -> list[dict]:
+        ledger = getattr(self.worker, "ledger", None)
+        if ledger is None:
+            ledger = getattr(getattr(self.worker, "orchestrator", None), "ledger", None)
+        tasks = ledger.list_tasks() if ledger is not None else []
+        return [
+            {
+                "task_id": task.id,
+                "title": task.title,
+                "realm": task.realm,
+                "state": task.state,
+                "created_at": task.created_at,
+                "updated_at": task.updated_at,
+            }
+            for task in tasks
+        ]
+
+    def _pending_approvals_list(self) -> list[dict]:
+        store = getattr(self.worker, "approvals", None)
+        if store is None:
+            store = getattr(getattr(self.worker, "orchestrator", None), "approval_store", None)
+        pending = store.list(status="pending") if store is not None else []
+        return [
+            {
+                "approval_id": item.id,
+                "task_id": item.task_id,
+                "tool": item.tool,
+                "args": item.args,
+                "summary": item.summary,
+                "risk": item.risk,
+                "created_at": item.created_at,
+                "expires_at": item.expires_at,
+            }
+            for item in pending
+        ]
+
+    def _fact_proposals_list(self, status_filter: str | None) -> list[dict]:
+        memory = self._memory()
+        proposals = memory.fact_proposals(status=status_filter) if memory is not None else []
+        return [
+            {
+                "id": str(item.get("id", "")),
+                "action": str(item.get("action", "")),
+                "text": str(item.get("text", "")),
+                "status": str(item.get("status", "")),
+                "source": str(item.get("source", "")),
+                "proposed_at": item.get("proposed_at"),
+                "decided_at": item.get("decided_at"),
+            }
+            for item in proposals
+        ]
 
     def _authorized(self, headers: dict) -> bool:
         for key, value in headers.items():
@@ -183,20 +235,7 @@ class LocalPaimonApi:
                 status_filter = raw_status
             else:
                 raise ValueError("status must be one of: pending, approved, rejected, all")
-        memory = self._memory()
-        proposals = memory.fact_proposals(status=status_filter) if memory is not None else []
-        return ApiResponse(200, {"proposals": [
-            {
-                "id": str(item.get("id", "")),
-                "action": str(item.get("action", "")),
-                "text": str(item.get("text", "")),
-                "status": str(item.get("status", "")),
-                "source": str(item.get("source", "")),
-                "proposed_at": item.get("proposed_at"),
-                "decided_at": item.get("decided_at"),
-            }
-            for item in proposals
-        ]})
+        return ApiResponse(200, {"proposals": self._fact_proposals_list(status_filter)})
 
     def _decide_fact_proposal(self, proposal_id: str, data: dict) -> ApiResponse:
         approved = data.get("approved")
