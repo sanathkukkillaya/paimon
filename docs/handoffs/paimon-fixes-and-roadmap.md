@@ -37,7 +37,7 @@ This document is the single cross-harness handoff for Gemini (Antigravity), Clau
 ## Track A: Immediate Bug Fixes & Minor Gaps
 
 ### A1. Orchestrator `WAITING_APPROVAL` Pause + Worker State Guard + `lifecycle_check.py`
-- **Status**: `[ ]` Pending
+- **Status**: `[x]` Completed (`17f8b46`)
 - **Root causes observed**:
   1. `core/orchestrator.py` (`_run_turn`): when `_run_tool` returns `WAITING_APPROVAL [...]`, `_run_turn` feeds that string back to the LLM and runs another 47-67s LLM turn (`summarizing` -> `thinking`) instead of pausing immediately.
   2. `core/worker_adapter.py` (`submit` / `resume_approval`): if the task was canceled/rejected while the child lingered in that extra turn, `submit()` overwrote `canceled` with `complete`.
@@ -49,7 +49,7 @@ This document is the single cross-harness handoff for Gemini (Antigravity), Clau
 - **Files**: `core/orchestrator.py`, `core/worker_adapter.py`, `scripts/lifecycle_check.py`, `tests/test_orchestrator.py`, `tests/test_paimon_worker_adapter.py`, `tests/test_lifecycle_check.py`.
 
 ### A2. `web_search` Proxy / Corporate Network Fallback & Diagnostics
-- **Status**: `[ ]` Pending
+- **Status**: `[x]` Completed (`a92fc60`)
 - **Root causes observed**:
   1. `tools/web_search.py` (`_search_ddgs`): returns `[]` on empty results, and `web_search()` only falls back `if results is None:`, skipping fallback on empty `[]`.
   2. `ddgs>=9.0` uses `primp`, which fails with `HTTP 407 authenticationrequired` against corporate proxies (e.g. Skyhigh Secure Web Gateway).
@@ -60,7 +60,7 @@ This document is the single cross-harness handoff for Gemini (Antigravity), Clau
 - **Files**: `tools/web_search.py`, `tests/test_web_search.py`.
 
 ### A3. Voice Prompt/Filtering, WakeWord Error Skip, TTS Label, & Tray Mic Checkmark
-- **Status**: `[ ]` Pending
+- **Status**: `[x]` Completed (`17e1e85`)
 - **Root causes observed**:
   1. `core/voice.py`: `transcribe_groq()` and `transcribe_local()` dropped `VOICE_PROMPT` (`"PAIMON"`) and `no_speech_prob > 0.75` filtering (and `VOICE_LANGUAGE` fallback).
   2. `core/wakeword.py`: `_listen_for_wake_word()` does not skip empty/`"Error: ..."` transcripts, and standalone `--service` mode doesn't load/save `self.orchestrator.memory`.
@@ -69,7 +69,7 @@ This document is the single cross-harness handoff for Gemini (Antigravity), Clau
 - **Files**: `core/voice.py`, `core/wakeword.py`, `core/tts.py`, `ui/tray.py`, `tests/test_voice.py`.
 
 ### A4. PC Control Screenshot Test Artifact Cleanup
-- **Status**: `[x]` Completed (verified `tests/test_pc_control.py`, deleted `data/screenshots/evil.png`)
+- **Status**: `[x]` Completed (`9ccefcb`; verified `tests/test_pc_control.py`, deleted `data/screenshots/evil.png`)
 - **Root cause**: `tests/test_pc_control.py` (`test_screenshot_filename_sanitized`) calls `pc_control.take_screenshot("../../evil.png")` against the real `data/screenshots/` directory, leaving `data/screenshots/evil.png` on disk.
 - **Implementation**: patch `pc_control.SCREENSHOTS_DIR` to a `tempfile.TemporaryDirectory()` in that test and delete `data/screenshots/evil.png`.
 - **Files**: `tests/test_pc_control.py`, remove `data/screenshots/evil.png`.
