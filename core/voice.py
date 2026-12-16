@@ -190,17 +190,53 @@ def _stt_client():
     return OpenAI(base_url=config.STT_BASE_URL, api_key=config.STT_API_KEY)
 
 
+def _extract_speech_text(result, max_no_speech_prob: float = 0.75) -> str:
+    """Extract spoken text from a transcription result, filtering likely non-speech segments."""
+    if result is None:
+        return ""
+    if isinstance(result, str):
+        return result.strip()
+
+    segments = result.get("segments") if isinstance(result, dict) else getattr(result, "segments", None)
+    if segments is not None:
+        kept: list[str] = []
+        for seg in segments:
+            if isinstance(seg, dict):
+                prob = seg.get("no_speech_prob", 0.0)
+                seg_text = seg.get("text", "")
+            else:
+                prob = getattr(seg, "no_speech_prob", 0.0)
+                seg_text = getattr(seg, "text", "")
+            if prob is None:
+                prob = 0.0
+            if float(prob) <= max_no_speech_prob:
+                cleaned = (seg_text or "").strip()
+                if cleaned:
+                    kept.append(cleaned)
+        return " ".join(kept).strip()
+
+    text = result.get("text", "") if isinstance(result, dict) else getattr(result, "text", "")
+    return (text or "").strip()
+
+
 def transcribe_groq(wav: bytes) -> str:
     if not config.STT_API_KEY:
         raise RuntimeError(
             "No Groq key. Set GROQ_API_KEY in .env (free at console.groq.com, starts with gsk_), "
             "or set STT_BACKEND=local to use offline Whisper."
         )
-    kwargs = {"model": config.STT_MODEL, "file": ("speech.wav", wav, "audio/wav")}
-    if config.STT_LANGUAGE:
-        kwargs["language"] = config.STT_LANGUAGE
+    kwargs = {
+        "model": config.STT_MODEL,
+        "file": ("speech.wav", wav, "audio/wav"),
+        "response_format": "verbose_json",
+    }
+    language = config.VOICE_LANGUAGE or config.STT_LANGUAGE
+    if language:
+        kwargs["language"] = language
+    if config.VOICE_PROMPT:
+        kwargs["prompt"] = config.VOICE_PROMPT
     result = _stt_client().audio.transcriptions.create(**kwargs)
-    return (result.text or "").strip()
+    return _extract_speech_text(result, VoiceInput.MAX_NO_SPEECH_PROB)
 
 
 _local_model = None
@@ -305,7 +341,10 @@ def _wav_to_float32(wav: bytes, target_rate: int = 16000):
 
 def transcribe_local(wav: bytes) -> str:
     model = _load_local_model()
-    kwargs = {"language": config.STT_LANGUAGE or None, "beam_size": 1, "vad_filter": True}
+    language = config.VOICE_LANGUAGE or config.STT_LANGUAGE or None
+    kwargs = {"language": language, "beam_size": 1, "vad_filter": True}
+    if config.VOICE_PROMPT:
+        kwargs["initial_prompt"] = config.VOICE_PROMPT
 
     # Preferred: hand faster-whisper a ready float32 array -> no PyAV/av.open call.
     try:
@@ -319,7 +358,13 @@ def transcribe_local(wav: bytes) -> str:
         # Fallback: let faster-whisper decode via PyAV (needs a compatible `av`).
         segments, _info = model.transcribe(io.BytesIO(wav), **kwargs)
 
-    return " ".join(seg.text.strip() for seg in segments).strip()
+    kept = [
+        seg.text.strip()
+        for seg in segments
+        if (getattr(seg, "no_speech_prob", 0.0) or 0.0) <= VoiceInput.MAX_NO_SPEECH_PROB
+        and (seg.text or "").strip()
+    ]
+    return " ".join(kept).strip()
 
 
 def transcribe(wav: bytes) -> str:

@@ -51,7 +51,12 @@ class WakeWordService:
         self.tts = tts or TTS()
         self.llm = llm or LLMManager()
         self.orchestrator = orchestrator or Orchestrator(self.llm)
-        self.history = history if history is not None else []
+        if history is not None:
+            self.history = history
+        elif getattr(self.orchestrator, "memory", None) is not None:
+            self.history = self.orchestrator.memory.messages()
+        else:
+            self.history = []
         self.history_lock = history_lock or threading.Lock()
         self.on_wake = on_wake
         self.on_user_message = on_user_message
@@ -120,8 +125,10 @@ class WakeWordService:
 
                     transcript = self.voice.transcribe_audio(wav_buf)
                     clean = transcript.strip()
+                    if not clean or clean.startswith("Error:"):
+                        continue
 
-                    matched, remaining = self._matches_wake_word(transcript)
+                    matched, remaining = self._matches_wake_word(clean)
 
                     # Always PRINT what was heard (console + data/paimon_ui.log in tray/pythonw).
                     if matched:
@@ -202,6 +209,10 @@ class WakeWordService:
             self.history.append({"role": "assistant", "content": response})
             if len(self.history) > config.HISTORY_MESSAGES:
                 del self.history[: -config.HISTORY_MESSAGES]
+            memory = getattr(self.orchestrator, "memory", None)
+            if memory is not None:
+                memory.add("user", command_text)
+                memory.add("assistant", response)
 
         if self.on_assistant_message:
             self.on_assistant_message(response, is_error=False)

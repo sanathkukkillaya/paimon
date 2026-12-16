@@ -38,17 +38,27 @@ class TTS:
         if not self.enabled:
             return False, "TTS is disabled (TTS_ENABLED=false in .env)."
         backend = config.TTS_BACKEND.strip().lower()
-        if backend == "powershell" or backend == "auto":
+        if backend == "powershell":
             if sys.platform.startswith("win") and shutil.which("powershell"):
-                return True, f"Ready (PowerShell SAPI fallback, rate: {config.TTS_RATE})"
-        try:
-            import pyttsx3  # noqa: F401
+                return True, f"Ready (PowerShell SAPI, rate: {config.TTS_RATE})"
+            return False, "PowerShell TTS backend requires Windows PowerShell."
+        if backend == "pyttsx3":
+            try:
+                import pyttsx3  # noqa: F401
 
-            return True, f"Ready (pyttsx3, rate: {config.TTS_RATE})"
-        except Exception:
-            if sys.platform.startswith("win") and shutil.which("powershell"):
-                return True, "Ready (PowerShell SAPI fallback)"
-        return False, "No TTS backend available (install pyttsx3; Windows PowerShell needed for fallback)."
+                return True, f"Ready (pyttsx3, rate: {config.TTS_RATE})"
+            except Exception:
+                return False, "TTS_BACKEND=pyttsx3 is configured, but pyttsx3 is not installed."
+        if backend == "auto":
+            try:
+                import pyttsx3  # noqa: F401
+
+                return True, f"Ready (pyttsx3, rate: {config.TTS_RATE})"
+            except Exception:
+                if sys.platform.startswith("win") and shutil.which("powershell"):
+                    return True, f"Ready (PowerShell SAPI fallback, rate: {config.TTS_RATE})"
+            return False, "No TTS backend available (install pyttsx3; Windows PowerShell needed for fallback)."
+        return False, f"Unknown TTS_BACKEND '{config.TTS_BACKEND}'. Use auto, pyttsx3 or powershell."
 
     def list_voices(self) -> list[str]:
         """Best-effort list of installed voice names."""

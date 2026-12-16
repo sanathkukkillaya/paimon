@@ -107,13 +107,12 @@ class PaimonTrayApp:
     def _microphone_menu(self) -> pystray.Menu:
         """Submenu: 'System default' + every input device; checked = currently active."""
         devices = self.list_microphones()
-        active_default = self.voice.device is None
 
         items = [
             Item(
                 "System default",
                 self._on_select_mic("default"),
-                checked=lambda _item: active_default,
+                checked=lambda _item: self.voice.device is None,
             ),
             pystray.Menu.SEPARATOR,
         ]
@@ -150,6 +149,7 @@ class PaimonTrayApp:
         self.chat_window.refresh_microphones()
         self.chat_window.set_active_mic(self.voice.device)
         try:
+            self.icon.menu = self._build_menu()
             self.icon.update_menu()
         except Exception:
             pass
