@@ -1,7 +1,7 @@
 # PAIMON Fixes & Personal-Agent Roadmap (Multi-Harness Handoff)
 
 Date: 2026-12-16
-Branch: `celestia-dev`
+Branch: `codex/realm-switcher-ui`
 Checkout: `D:\Sandbox\skukkillaya-paimon`
 
 This document is the single cross-harness handoff for Gemini (Antigravity), Claude Code, Codex, and OpenCode. If a session hits token/capacity limits, any other harness can read `AGENTS.md`, `docs/celestia-plan.md`, and this file to continue from the exact unchecked item.
@@ -69,7 +69,7 @@ This document is the single cross-harness handoff for Gemini (Antigravity), Clau
 - **Files**: `core/voice.py`, `core/wakeword.py`, `core/tts.py`, `ui/tray.py`, `tests/test_voice.py`.
 
 ### A4. PC Control Screenshot Test Artifact Cleanup
-- **Status**: `[ ]` Pending
+- **Status**: `[x]` Completed (verified `tests/test_pc_control.py`, deleted `data/screenshots/evil.png`)
 - **Root cause**: `tests/test_pc_control.py` (`test_screenshot_filename_sanitized`) calls `pc_control.take_screenshot("../../evil.png")` against the real `data/screenshots/` directory, leaving `data/screenshots/evil.png` on disk.
 - **Implementation**: patch `pc_control.SCREENSHOTS_DIR` to a `tempfile.TemporaryDirectory()` in that test and delete `data/screenshots/evil.png`.
 - **Files**: `tests/test_pc_control.py`, remove `data/screenshots/evil.png`.

@@ -1,7 +1,9 @@
 """PC-control safety tests."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -26,9 +28,11 @@ class SafetyTests(unittest.TestCase):
 
     def test_screenshot_filename_sanitized(self):
         # Path traversal in filename must not escape data/screenshots.
-        out = pc_control.take_screenshot("../../evil.png")
-        self.assertNotIn("..", out.replace("screenshot", ""))  # name sanitized
-        # never crashes regardless of screenshot support
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.object(pc_control, "SCREENSHOTS_DIR", Path(tmp_dir)):
+                out = pc_control.take_screenshot("../../evil.png")
+            self.assertNotIn("..", out.replace("screenshot", ""))  # name sanitized
+            # never crashes regardless of screenshot support
 
     def test_system_status_returns_text(self):
         out = pc_control.get_system_status()
