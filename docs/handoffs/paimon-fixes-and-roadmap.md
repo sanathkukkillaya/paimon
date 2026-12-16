@@ -80,9 +80,9 @@ This document is the single cross-harness handoff for Gemini (Antigravity), Clau
 
 These are ordered by daily-driver impact once Track A is committed:
 
-1. **Multi-turn conversation memory in PWA / managed worker** (`[ ]` Pending)
-   - Wire `self.orchestrator.memory` history into `PaimonWorkerAdapter.submit()` and `resume_approval()` (load prior turns on `execute_turn`, save completed user/assistant turns to `memory/history.json`), and render a conversation thread view in `ui/pwa/app.js` instead of only isolated task cards.
-2. **PWA review UI for fact proposals** (`[ ]` Pending)
+1. **Multi-turn conversation memory in PWA / managed worker** (`[x]` Completed `8068398`)
+   - Wire `self.orchestrator.memory` history into `PaimonWorkerAdapter.submit()` and `resume_approval()` (load prior turns on `execute_turn`, save completed user/assistant turns to `memory/history.json`), reload disk-backed history across subprocess runs (`core/memory.py`, `core/subprocess_worker.py`), expose authenticated `GET /api/conversation` and `POST /api/conversation/reset` in `core/local_api.py`, and render a conversation thread view in `ui/pwa/app.js` instead of only isolated task cards.
+2. **PWA review UI for fact proposals** (`[x]` Completed `8d0d99b`)
    - Expose `Memory.fact_proposals()` and `Memory.decide_fact_proposal()` via authenticated `LocalPaimonApi` routes (`GET /api/facts/proposals`, `POST /api/facts/proposals/{id}`) and render approve/reject cards in `ui/pwa/` so phone/tray users can review learned facts without opening console mode.
 3. **Useful personal-agent tools (policy-gated)** (`[ ]` Pending)
    - Add read-only local workspace/notes search & file reader (`READ_ONLY` / scoped paths), reminders / scheduled tasks (Windows Task Scheduler or local scheduler), and Windows autostart option for `paimon.pyw` / `pwa_server.py`.
