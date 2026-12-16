@@ -182,7 +182,54 @@ class LocalServerTests(unittest.TestCase):
         self.assertIn('link.textContent = item.name', source)
         self.assertIn('$("realm-banner").textContent = `${label} REALM`', source)
         self.assertIn('element("p", "message-body", String(item.content || ""))', source)
+        self.assertIn('element("h3", "proposal-text", String(item.text || ""))', source)
         self.assertNotIn("innerHTML", source)
+
+    def test_fact_proposals_endpoints_audit_metadata_only(self):
+        managed = build_managed_worker(
+            memory_dir=self.root / "memory",
+            ledger_path=self.root / "ledger.json",
+            approvals_path=self.root / "approvals.json",
+            llm=FakeLLM([final("done")]),
+        )
+        proposal = managed.memory.propose_fact("sensitive-fact-proposal-payload")
+        api = LocalPaimonApi(
+            managed.worker,
+            token="secret",
+            realm_config=RealmConfig(name="personal", pwa_enabled=True),
+        )
+        server = create_local_server(api, port=0, rate_limit=10)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            get_req = urllib.request.Request(
+                base + "/api/facts/proposals",
+                headers={"Authorization": "Bearer secret"},
+            )
+            with urllib.request.urlopen(get_req, timeout=3) as resp:
+                listed = json.loads(resp.read())
+            self.assertEqual(len(listed["proposals"]), 1)
+
+            post_req = urllib.request.Request(
+                base + f"/api/facts/proposals/{proposal['id']}",
+                data=json.dumps({"approved": True}).encode("utf-8"),
+                headers={"Authorization": "Bearer secret", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(post_req, timeout=3) as resp:
+                decided = json.loads(resp.read())
+            self.assertTrue(decided["ok"])
+            self.assertIn("sensitive-fact-proposal-payload", managed.memory.facts())
+
+            audit = ((self.root / "ledger.json").parent / "audit.jsonl").read_text(encoding="utf-8")
+            self.assertIn("/api/facts", audit)
+            self.assertNotIn("sensitive-fact-proposal-payload", audit)
+            self.assertNotIn("secret", audit)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_conversation_endpoint_audits_metadata_only(self):
         managed = build_managed_worker(

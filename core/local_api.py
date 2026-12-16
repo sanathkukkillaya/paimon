@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import hmac
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from celestia.realm import validate_realm_config
 from celestia.worker import ApprovalResume, WorkerRequest, WorkerResult
@@ -40,7 +40,9 @@ class LocalPaimonApi:
             return ApiResponse(401, {"error": "unauthorized"})
 
         method = str(method or "").upper()
-        parts = [part for part in urlparse(str(path or "")).path.split("/") if part]
+        parsed = urlparse(str(path or ""))
+        parts = [part for part in parsed.path.split("/") if part]
+        query = parse_qs(parsed.query)
 
         try:
             if method == "GET" and parts == ["realm"]:
@@ -92,6 +94,10 @@ class LocalPaimonApi:
                      "created_at": item.created_at, "expires_at": item.expires_at}
                     for item in pending
                 ]})
+            if method == "GET" and parts == ["facts", "proposals"]:
+                return self._list_fact_proposals(query)
+            if method == "POST" and len(parts) == 3 and parts[0] == "facts" and parts[1] == "proposals":
+                return self._decide_fact_proposal(parts[2], self._json_body(body))
             if method == "POST" and parts == ["tasks"]:
                 return self._submit_task(self._json_body(body))
             if method == "GET" and len(parts) == 2 and parts[0] == "tasks":
@@ -165,6 +171,59 @@ class LocalPaimonApi:
             )
         )
         return ApiResponse(200, {"task": self._result_dict(result)})
+
+    def _list_fact_proposals(self, query: dict[str, list[str]]) -> ApiResponse:
+        status_values = query.get("status")
+        status_filter: str | None = "pending"
+        if status_values:
+            raw_status = str(status_values[0] or "").strip().lower()
+            if raw_status == "all":
+                status_filter = None
+            elif raw_status in {"pending", "approved", "rejected"}:
+                status_filter = raw_status
+            else:
+                raise ValueError("status must be one of: pending, approved, rejected, all")
+        memory = self._memory()
+        proposals = memory.fact_proposals(status=status_filter) if memory is not None else []
+        return ApiResponse(200, {"proposals": [
+            {
+                "id": str(item.get("id", "")),
+                "action": str(item.get("action", "")),
+                "text": str(item.get("text", "")),
+                "status": str(item.get("status", "")),
+                "source": str(item.get("source", "")),
+                "proposed_at": item.get("proposed_at"),
+                "decided_at": item.get("decided_at"),
+            }
+            for item in proposals
+        ]})
+
+    def _decide_fact_proposal(self, proposal_id: str, data: dict) -> ApiResponse:
+        approved = data.get("approved")
+        if not isinstance(approved, bool):
+            raise ValueError("approved must be a boolean")
+        memory = self._memory()
+        if memory is None:
+            return ApiResponse(503, {"error": "memory store is unavailable"})
+        existing = next(
+            (item for item in memory.fact_proposals() if item.get("id") == proposal_id),
+            None,
+        )
+        if existing is None:
+            return ApiResponse(404, {"error": f"No pending fact proposal found for id: {proposal_id}"})
+        if existing.get("status") != "pending":
+            return ApiResponse(
+                409,
+                {"error": f"Proposal {proposal_id} is already {existing.get('status', 'closed')}."},
+            )
+        ok, message = memory.decide_fact_proposal(proposal_id, approve=approved)
+        if not ok:
+            return ApiResponse(400, {"error": message})
+        updated = next(
+            (item for item in memory.fact_proposals() if item.get("id") == proposal_id),
+            None,
+        )
+        return ApiResponse(200, {"ok": True, "message": message, "proposal": updated})
 
     def _resume_approval(self, approval_id: str, data: dict) -> ApiResponse:
         task_id = str(data.get("task_id", "")).strip()

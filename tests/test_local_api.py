@@ -199,6 +199,102 @@ class LocalApiTests(unittest.TestCase):
         # Durable facts must survive conversation reset.
         self.assertEqual(managed.memory.facts(), ["Creator prefers concise answers."])
 
+    def test_fact_proposal_routes_require_auth_and_decide_remember_and_forget(self):
+        api, managed = self.build_api(final("unused"))
+        p_remember = managed.memory.propose_fact("Creator uses Windows 11.", action="remember")
+        p_reject = managed.memory.propose_fact("Creator hates Python.", action="remember")
+
+        self.assertEqual(api.handle("GET", "/facts/proposals", headers={}).status, 401)
+        self.assertEqual(
+            api.handle(
+                "POST",
+                f"/facts/proposals/{p_remember['id']}",
+                headers={},
+                body=json.dumps({"approved": True}),
+            ).status,
+            401,
+        )
+
+        listed = api.handle("GET", "/facts/proposals", headers=self.auth())
+        self.assertEqual(listed.status, 200)
+        self.assertEqual([item["id"] for item in listed.body["proposals"]], [p_remember["id"], p_reject["id"]])
+
+        approved = api.handle(
+            "POST",
+            f"/facts/proposals/{p_remember['id']}",
+            headers=self.auth(),
+            body=json.dumps({"approved": True}),
+        )
+        self.assertEqual(approved.status, 200)
+        self.assertTrue(approved.body["ok"])
+        self.assertEqual(approved.body["proposal"]["status"], "approved")
+        self.assertIn("Creator uses Windows 11.", managed.memory.facts())
+
+        rejected = api.handle(
+            "POST",
+            f"/facts/proposals/{p_reject['id']}",
+            headers=self.auth(),
+            body=json.dumps({"approved": False}),
+        )
+        self.assertEqual(rejected.status, 200)
+        self.assertEqual(rejected.body["proposal"]["status"], "rejected")
+        self.assertNotIn("Creator hates Python.", managed.memory.facts())
+
+        # Forget proposal removes the approved fact only when approved.
+        p_forget = managed.memory.propose_fact("Creator uses Windows 11.", action="forget")
+        forgot = api.handle(
+            "POST",
+            f"/facts/proposals/{p_forget['id']}",
+            headers=self.auth(),
+            body=json.dumps({"approved": True}),
+        )
+        self.assertEqual(forgot.status, 200)
+        self.assertNotIn("Creator uses Windows 11.", managed.memory.facts())
+
+        # Default GET returns only pending proposals; ?status=all returns decided ones too.
+        self.assertEqual(api.handle("GET", "/facts/proposals", headers=self.auth()).body["proposals"], [])
+        all_items = api.handle("GET", "/facts/proposals?status=all", headers=self.auth())
+        self.assertEqual(all_items.status, 200)
+        self.assertEqual(len(all_items.body["proposals"]), 3)
+
+    def test_fact_proposal_routes_validate_input_and_status_errors(self):
+        api, managed = self.build_api(final("unused"))
+        proposal = managed.memory.propose_fact("Creator drinks tea.")
+
+        bad_status = api.handle("GET", "/facts/proposals?status=bogus", headers=self.auth())
+        self.assertEqual(bad_status.status, 400)
+
+        bad_body = api.handle(
+            "POST",
+            f"/facts/proposals/{proposal['id']}",
+            headers=self.auth(),
+            body=json.dumps({"approved": "yes"}),
+        )
+        self.assertEqual(bad_body.status, 400)
+
+        missing = api.handle(
+            "POST",
+            "/facts/proposals/nonexistent",
+            headers=self.auth(),
+            body=json.dumps({"approved": True}),
+        )
+        self.assertEqual(missing.status, 404)
+
+        first = api.handle(
+            "POST",
+            f"/facts/proposals/{proposal['id']}",
+            headers=self.auth(),
+            body=json.dumps({"approved": True}),
+        )
+        self.assertEqual(first.status, 200)
+        duplicate = api.handle(
+            "POST",
+            f"/facts/proposals/{proposal['id']}",
+            headers=self.auth(),
+            body=json.dumps({"approved": False}),
+        )
+        self.assertEqual(duplicate.status, 409)
+
 
 if __name__ == "__main__":
     unittest.main()

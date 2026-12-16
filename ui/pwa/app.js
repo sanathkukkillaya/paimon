@@ -217,9 +217,68 @@ function renderApprovals(items) {
   }
 }
 
+function renderFactProposals(items) {
+  const root = $("fact-proposals");
+  if (!root) return;
+  root.replaceChildren();
+  const count = $("proposal-count");
+  if (count) count.textContent = String(items.length);
+  if (!items.length) {
+    root.append(element("p", "empty", "No pending fact proposals."));
+    return;
+  }
+  for (const item of items) {
+    const action = item.action === "forget" ? "forget" : "remember";
+    const card = element("article", "approval proposal");
+    card.append(
+      element("span", `proposal-badge ${action}`, action === "forget" ? "Forget fact" : "Remember fact"),
+      element("h3", "proposal-text", String(item.text || "")),
+    );
+    const metaParts = [];
+    if (item.source) metaParts.push(`source: ${item.source}`);
+    if (item.proposed_at) {
+      const proposed = new Date(item.proposed_at);
+      metaParts.push(Number.isNaN(proposed.getTime()) ? String(item.proposed_at) : proposed.toLocaleString());
+    }
+    if (metaParts.length) card.append(element("p", "", metaParts.join(" · ")));
+    const actions = element("div", "approval-actions");
+    const buttons = [];
+    for (const [label, approved, style] of [["Approve", true, "primary"], ["Reject", false, "danger"]]) {
+      const button = element("button", style, label);
+      button.type = "button";
+      button.addEventListener("click", async () => {
+        for (const btn of buttons) btn.disabled = true;
+        $("task-error").textContent = "";
+        try {
+          await api(`/facts/proposals/${encodeURIComponent(item.id)}`, {
+            method: "POST",
+            body: JSON.stringify({ approved }),
+          });
+          await refreshAll();
+        } catch (error) {
+          if (error.message === "unauthorized") lock("Access token expired or invalid. Enter it again.");
+          else {
+            $("task-error").textContent = error.message;
+            for (const btn of buttons) btn.disabled = false;
+          }
+        }
+      });
+      buttons.push(button);
+      actions.append(button);
+    }
+    card.append(actions);
+    root.append(card);
+  }
+}
+
 async function refreshAll() {
   try {
-    const [tasks, approvals, conversation] = await Promise.all([api("/tasks"), api("/approvals"), api("/conversation")]);
+    const [tasks, approvals, proposals, conversation] = await Promise.all([
+      api("/tasks"),
+      api("/approvals"),
+      api("/facts/proposals"),
+      api("/conversation"),
+    ]);
     const taskItems = tasks.tasks || [];
     const running = taskItems.filter((task) => task.state === "running");
     const progress = await Promise.all(running.map(async (task) => {
@@ -235,6 +294,7 @@ async function refreshAll() {
     renderConversation(conversation.messages || []);
     renderTasks(taskItems);
     renderApprovals(approvals.approvals || []);
+    renderFactProposals(proposals.proposals || []);
     if (completedNow.length) {
       const latest = completedNow.sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
       const card = [...$("tasks").children].find((node) => node.dataset.taskId === latest.task_id);
