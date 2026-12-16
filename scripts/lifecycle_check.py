@@ -45,12 +45,18 @@ class LifecycleCheck:
         self.results: list[Result] = []
         self.run_id = f"lc-{int(time.time())}-{uuid4().hex[:8]}"
 
+    _RATE_LIMIT_BACKOFFS = (2.0, 4.0, 8.0, 15.0)
+
     def request(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
-        response = self.client.request(method, self.api_prefix + path, json=body)
-        try:
-            payload = response.json()
-        except ValueError:
-            payload = {"error": response.text[:500]}
+        for attempt in range(len(self._RATE_LIMIT_BACKOFFS) + 1):
+            response = self.client.request(method, self.api_prefix + path, json=body)
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {"error": response.text[:500]}
+            if response.status_code != 429 or attempt >= len(self._RATE_LIMIT_BACKOFFS):
+                return response.status_code, payload
+            time.sleep(self._RATE_LIMIT_BACKOFFS[attempt])
         return response.status_code, payload
 
     def expect(self, method: str, path: str, body: dict | None = None) -> dict:
@@ -86,7 +92,7 @@ class LifecycleCheck:
             if found:
                 # The approval record is persisted just before the ledger state
                 # changes, so observing it can race the WAITING_APPROVAL write.
-                self.wait_state(task_id, {"waiting_approval"}, deadline)
+                self.wait_state(task_id, {"waiting_approval"}, deadline, poll_interval=min(approval_interval, 1.0))
                 return found
             now = time.monotonic()
             if last_task_check is None or (now - last_task_check) >= task_interval:
@@ -99,14 +105,15 @@ class LifecycleCheck:
             time.sleep(approval_interval)
         raise TimeoutError("timed out waiting for an approval request")
 
-    def wait_state(self, task_id: str, wanted: set[str], deadline: float) -> dict:
+    def wait_state(self, task_id: str, wanted: set[str], deadline: float, poll_interval: float | None = None) -> dict:
+        interval = self.args.poll_interval if poll_interval is None else poll_interval
         last = "unknown"
         while time.monotonic() < deadline:
             task = self.get_task(task_id)
             last = str(task.get("state"))
             if last in wanted:
                 return task
-            time.sleep(self.args.poll_interval)
+            time.sleep(interval)
         raise TimeoutError(f"task did not reach {sorted(wanted)}; last state was {last}")
 
     def approval_record_status(self, approval_id: str) -> str | None:

@@ -174,6 +174,36 @@ class LifecycleCheckTests(unittest.TestCase):
         finally:
             check.close()
 
+    def test_request_retries_on_http_429_with_backoff(self):
+        check = self._make_check()
+        sleeps: list[float] = []
+
+        class FakeResponse:
+            def __init__(self, status_code: int, payload: dict):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = json.dumps(payload)
+
+            def json(self) -> dict:
+                return self._payload
+
+        responses = iter([
+            FakeResponse(429, {"error": "rate limit exceeded"}),
+            FakeResponse(429, {"error": "rate limit exceeded"}),
+            FakeResponse(200, {"approvals": []}),
+        ])
+
+        try:
+            with patch.object(check.client, "request", side_effect=lambda *_a, **_kw: next(responses)), \
+                 patch.object(lifecycle_check.time, "sleep", side_effect=sleeps.append):
+                status, payload = check.request("GET", "/approvals")
+        finally:
+            check.close()
+
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {"approvals": []})
+        self.assertEqual(sleeps, [2.0, 4.0])
+
 
 if __name__ == "__main__":
     unittest.main()

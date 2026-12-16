@@ -174,3 +174,45 @@ were not performed.
 | Rejection | FAIL | Issue: approval record status was None, expected 'rejected' |
 | Cancellation | PASS | assertions satisfied |
 | Approval expiry | FAIL | Issue: expired approval should remain pending; got None |
+
+## Run 2026-12-16T22:44:06+05:30
+
+- Realm: `office`
+- LLM profile: `Ollama office`
+- Model: `gemma4:12b`
+- Result: **FAIL**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Approval then resume | PASS | approved tool executed exactly once; task completed |
+| Rejection | PASS | assertions satisfied |
+| Cancellation | FAIL | Issue: GET /tasks/lc-1797441099-12ae8426-cancel/events returned HTTP 429: rate limit exceeded |
+| Approval expiry | FAIL | Issue: GET /approvals returned HTTP 429: rate limit exceeded |
+
+## Run 2026-12-16T22:44:23+05:30
+
+- Realm: `office`
+- LLM profile: `Ollama office`
+- Model: `gemma4:12b`
+- Result: **FAIL**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Approval then resume | FAIL | Issue: GET /approvals returned HTTP 429: rate limit exceeded |
+| Rejection | FAIL | Issue: GET /approvals returned HTTP 429: rate limit exceeded |
+| Cancellation | FAIL | Issue: GET /tasks/lc-1797441261-9d923f4b-cancel returned HTTP 429: rate limit exceeded |
+| Approval expiry | FAIL | Issue: GET /approvals returned HTTP 429: rate limit exceeded |
+
+## Run 2026-12-16T22:53:00+05:30
+
+- Realm: `office`
+- LLM profile: `Ollama office`
+- Model: `gemma4:12b`
+- Result: **PASS**
+
+| Scenario | Result | Detail |
+|---|---|---|
+| Approval then resume | PASS | approved tool executed exactly once; task completed |
+| Rejection | PASS | assertions satisfied |
+| Cancellation | PASS | assertions satisfied |
+| Approval expiry | PASS | assertions satisfied |
