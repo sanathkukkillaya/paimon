@@ -177,13 +177,119 @@ class LocalServerTests(unittest.TestCase):
             thread.join(timeout=2)
 
     def test_ui_uses_text_content_for_untrusted_realm_labels_links_and_notice(self):
-        source = (Path(__file__).resolve().parent.parent / "ui" / "pwa" / "app.js").read_text(encoding="utf-8")
-        self.assertIn('notice.textContent = info.notice || ""', source)
-        self.assertIn('link.textContent = item.name', source)
-        self.assertIn('$("realm-banner").textContent = `${label} REALM`', source)
-        self.assertIn('element("p", "message-body", String(item.content || ""))', source)
-        self.assertIn('element("h3", "proposal-text", String(item.text || ""))', source)
-        self.assertNotIn("innerHTML", source)
+        root = Path(__file__).resolve().parent.parent
+        legacy_source = (root / "ui" / "pwa" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('notice.textContent = info.notice || ""', legacy_source)
+        self.assertIn('link.textContent = item.name', legacy_source)
+        self.assertIn('$("realm-banner").textContent = `${label} REALM`', legacy_source)
+        self.assertIn('element("p", "message-body", String(item.content || ""))', legacy_source)
+        self.assertIn('element("h3", "proposal-text", String(item.text || ""))', legacy_source)
+        self.assertNotIn("innerHTML", legacy_source)
+
+        frontend_files = list((root / "frontend" / "src").rglob("*.ts")) + list(
+            (root / "frontend" / "src").rglob("*.tsx")
+        )
+        self.assertTrue(frontend_files)
+        for path in frontend_files:
+            content = path.read_text(encoding="utf-8")
+            self.assertNotIn("innerHTML", content, msg=f"Unsafe innerHTML in {path}")
+            self.assertNotIn("dangerouslySetInnerHTML", content, msg=f"Unsafe dangerouslySetInnerHTML in {path}")
+            self.assertNotIn("eval(", content, msg=f"Unsafe eval in {path}")
+            self.assertNotIn("new Function", content, msg=f"Unsafe Function constructor in {path}")
+        markdown_src = (root / "frontend" / "src" / "components" / "MarkdownMessage.tsx").read_text(encoding="utf-8")
+        self.assertIn(r"/^https?:\/\//i.test(href)", markdown_src)
+
+    def test_dist_pwa_assets_served_with_strict_csp_and_mime_types(self):
+        api = self.build_api(RealmConfig(name="personal", pwa_enabled=True))
+        server = create_local_server(api, port=0, rate_limit=20)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        expected_csp = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'"
+        )
+        try:
+            with urllib.request.urlopen(base + "/", timeout=3) as resp:
+                html = resp.read().decode("utf-8")
+                self.assertIn("text/html", resp.headers["Content-Type"])
+                self.assertEqual(resp.headers["Content-Security-Policy"], expected_csp)
+                self.assertEqual(resp.headers["X-Content-Type-Options"], "nosniff")
+                self.assertEqual(resp.headers["X-Frame-Options"], "DENY")
+                self.assertIn('/assets/app.js', html)
+                self.assertIn('/assets/app.css', html)
+                self.assertNotIn("<style", html.lower())
+                self.assertNotRegex(html.lower(), r"<script(?![^>]*src=)")
+
+            with urllib.request.urlopen(base + "/assets/app.js", timeout=3) as resp:
+                js_body = resp.read()
+                self.assertIn("application/javascript", resp.headers["Content-Type"])
+                self.assertEqual(resp.headers["Content-Security-Policy"], expected_csp)
+                self.assertGreater(len(js_body), 1000)
+
+            with urllib.request.urlopen(base + "/assets/app.css", timeout=3) as resp:
+                css_body = resp.read()
+                self.assertIn("text/css", resp.headers["Content-Type"])
+                self.assertEqual(resp.headers["Content-Security-Policy"], expected_csp)
+                self.assertGreater(len(css_body), 500)
+
+            with urllib.request.urlopen(base + "/sw.js", timeout=3) as resp:
+                sw_body = resp.read().decode("utf-8")
+                self.assertIn("application/javascript", resp.headers["Content-Type"])
+                self.assertIn("/assets/app.js", sw_body)
+                self.assertIn("/assets/app.css", sw_body)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_sessions_endpoints_audit_metadata_only(self):
+        api = self.build_api(RealmConfig(name="personal", pwa_enabled=True))
+        server = create_local_server(api, port=0, rate_limit=20)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            create_req = urllib.request.Request(
+                base + "/api/sessions",
+                data=json.dumps({"session_id": "sess-audit-1", "title": "secret-session-title"}).encode("utf-8"),
+                headers={"Authorization": "Bearer secret", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(create_req, timeout=3) as resp:
+                created = json.loads(resp.read())
+            self.assertEqual(created["session"]["id"], "sess-audit-1")
+
+            rename_req = urllib.request.Request(
+                base + "/api/sessions/sess-audit-1/rename",
+                data=json.dumps({"title": "renamed-secret-title"}).encode("utf-8"),
+                headers={"Authorization": "Bearer secret", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(rename_req, timeout=3) as resp:
+                renamed = json.loads(resp.read())
+            self.assertEqual(renamed["session"]["title"], "renamed-secret-title")
+
+            delete_req = urllib.request.Request(
+                base + "/api/sessions/sess-audit-1/delete",
+                data=b"{}",
+                headers={"Authorization": "Bearer secret", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(delete_req, timeout=3) as resp:
+                deleted = json.loads(resp.read())
+            self.assertTrue(deleted["ok"])
+
+            audit = ((self.root / "ledger.json").parent / "audit.jsonl").read_text(encoding="utf-8")
+            self.assertIn("/api/sessions", audit)
+            self.assertNotIn("secret-session-title", audit)
+            self.assertNotIn("renamed-secret-title", audit)
+            self.assertNotIn("sess-audit-1", audit)
+            self.assertNotIn("secret", audit)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_fact_proposals_endpoints_audit_metadata_only(self):
         managed = build_managed_worker(

@@ -322,6 +322,70 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(facts.status, 200)
         self.assertEqual(facts.body, {"facts": ["Creator uses Neovim."]})
 
+    def test_multi_session_crud_and_state_isolation(self):
+        api, managed = self.build_api(final("Alpha reply"), final("Beta reply"))
+        managed.memory.add_fact("Shared realm fact.")
+
+        created_a = api.handle(
+            "POST",
+            "/sessions",
+            headers=self.auth(),
+            body=json.dumps({"session_id": "alpha", "title": "Alpha Chat"}),
+        )
+        self.assertEqual(created_a.status, 200)
+        created_b = api.handle(
+            "POST",
+            "/sessions",
+            headers=self.auth(),
+            body=json.dumps({"session_id": "beta"}),
+        )
+        self.assertEqual(created_b.status, 200)
+
+        api.handle(
+            "POST",
+            "/tasks",
+            headers=self.auth(),
+            body=json.dumps({"task_id": "t-a", "prompt": "Hello alpha", "session_id": "alpha"}),
+        )
+        api.handle(
+            "POST",
+            "/tasks",
+            headers=self.auth(),
+            body=json.dumps({"task_id": "t-b", "prompt": "Hello beta", "session_id": "beta"}),
+        )
+
+        state_a = api.handle("GET", "/state?session_id=alpha", headers=self.auth())
+        self.assertEqual(state_a.status, 200)
+        self.assertEqual(state_a.body["active_session"], "alpha")
+        self.assertEqual(
+            [(m["role"], m["content"]) for m in state_a.body["messages"]],
+            [("user", "Hello alpha"), ("assistant", "Alpha reply")],
+        )
+        self.assertEqual(len(state_a.body["sessions"]), 2)
+
+        renamed = api.handle(
+            "POST",
+            "/sessions/beta/rename",
+            headers=self.auth(),
+            body=json.dumps({"title": "Beta Renamed"}),
+        )
+        self.assertEqual(renamed.status, 200)
+        self.assertEqual(renamed.body["session"]["title"], "Beta Renamed")
+
+        deleted = api.handle("POST", "/sessions/alpha/delete", headers=self.auth())
+        self.assertEqual(deleted.status, 200)
+        self.assertEqual(api.handle("GET", "/sessions/alpha", headers=self.auth()).status, 404)
+        # Durable realm facts are untouched when a chat session is deleted.
+        self.assertEqual(managed.memory.facts(), ["Shared realm fact."])
+
+        bad_sid = api.handle(
+            "POST",
+            "/sessions",
+            headers=self.auth(),
+            body=json.dumps({"session_id": "../escape"}),
+        )
+        self.assertEqual(bad_sid.status, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

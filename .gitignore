@@ -27,3 +27,6 @@ skills/realms/
 .idea/
 *.egg-info/
 .DS_Store
+
+# Frontend dependencies
+frontend/node_modules/

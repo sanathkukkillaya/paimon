@@ -17,6 +17,19 @@ from core.local_api import LocalPaimonApi
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _PWA_DIR = Path(__file__).resolve().parent.parent / "ui" / "pwa"
+_PWA_DIST_DIR = _PWA_DIR / "dist"
+_STATIC_PWA_FILES = {
+    "index.html",
+    "assets/app.js",
+    "assets/app.css",
+    "app.js",
+    "progress.js",
+    "styles.css",
+    "progress.css",
+    "manifest.webmanifest",
+    "sw.js",
+    "icon.svg",
+}
 _MAX_BODY_BYTES = 1024 * 1024
 
 
@@ -111,11 +124,12 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
         def _dispatch(self):
             parsed = urlsplit(self.path)
             route = parsed.path
-            if self.command == "GET" and route in ("/", "/index.html", "/app.js", "/progress.js", "/styles.css", "/progress.css", "/manifest.webmanifest", "/sw.js", "/icon.svg"):
+            asset_name = "index.html" if route in ("/", "/index.html") else route.lstrip("/")
+            if self.command == "GET" and asset_name in _STATIC_PWA_FILES:
                 if not _pwa_enabled(api):
                     self._send_json(404, b'{"error":"PWA is disabled for this realm"}')
                     return
-                self._serve_asset("index.html" if route in ("/", "/index.html") else route.lstrip("/"))
+                self._serve_asset(asset_name)
                 return
             if not route.startswith("/api/"):
                 self._send_json(404, b'{"error":"not found"}')
@@ -159,8 +173,7 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
             return "/api/" + (parts[0] if parts else "")
 
         def _serve_asset(self, filename: str):
-            allowed = {"index.html", "app.js", "progress.js", "styles.css", "progress.css", "manifest.webmanifest", "sw.js", "icon.svg"}
-            if filename not in allowed:
+            if filename not in _STATIC_PWA_FILES:
                 self._send_json(404, b'{"error":"not found"}')
                 return
             try:
@@ -168,6 +181,8 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
                     payload = _realm_manifest(api)
                 elif filename == "icon.svg":
                     payload = _realm_icon(api)
+                elif filename in {"index.html", "assets/app.js", "assets/app.css"} and (_PWA_DIST_DIR / filename).is_file():
+                    payload = (_PWA_DIST_DIR / filename).read_bytes()
                 else:
                     payload = (_PWA_DIR / filename).read_bytes()
             except OSError:
@@ -176,6 +191,10 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
             content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
             if filename == "manifest.webmanifest":
                 content_type = "application/manifest+json"
+            elif filename.endswith(".js"):
+                content_type = "application/javascript; charset=utf-8"
+            elif filename.endswith(".css"):
+                content_type = "text/css; charset=utf-8"
             self.send_response(200)
             self._security_headers(content_type)
             self.send_header("Content-Length", str(len(payload)))

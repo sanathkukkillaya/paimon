@@ -265,6 +265,44 @@ class PaimonWorkerAdapterTests(unittest.TestCase):
             ],
         )
 
+    def test_sessions_isolate_threads_and_auto_title_from_first_prompt(self):
+        adapter, fake = self.make_adapter(
+            final("Solaris noted."),
+            final("Apollo noted."),
+            final("You said Solaris."),
+        )
+
+        adapter.submit(WorkerRequest(
+            task_id="t1", prompt="Project Solaris kickoff", metadata={"session_id": "chat-a"},
+        ))
+        adapter.submit(WorkerRequest(
+            task_id="t2", prompt="Project Apollo kickoff", metadata={"session_id": "chat-b"},
+        ))
+        adapter.submit(WorkerRequest(
+            task_id="t3", prompt="Which project?", metadata={"session_id": "chat-a"},
+        ))
+
+        sessions = self.memory.list_sessions()
+        self.assertEqual({s["id"] for s in sessions}, {"chat-a", "chat-b"})
+        self.assertEqual(self.memory.get_session("chat-a")["title"], "Project Solaris kickoff")
+        self.assertEqual(self.memory.get_session("chat-b")["title"], "Project Apollo kickoff")
+        # Third call in chat-a must only receive chat-a's prior messages, not chat-b's.
+        third_prompt_msgs = fake.calls[2][1:]
+        self.assertEqual(
+            third_prompt_msgs,
+            [
+                {"role": "user", "content": "Project Solaris kickoff"},
+                {"role": "assistant", "content": "Solaris noted."},
+                {"role": "user", "content": "Which project?"},
+            ],
+        )
+
+    def test_session_id_rejects_path_traversal(self):
+        with self.assertRaises(ValueError):
+            self.memory.create_session(session_id="../evil")
+        with self.assertRaises(ValueError):
+            self.memory.get_session("..\\evil")
+
 
 if __name__ == "__main__":
     unittest.main()

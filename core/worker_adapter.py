@@ -52,9 +52,11 @@ class PaimonWorkerAdapter:
     def submit(self, request: WorkerRequest) -> WorkerResult:
         task = self._ensure_task(request)
         allowed_tools = request.allowed_tools if request.allowed_tools is not None else self.default_allowed_tools
+        session_id = str((request.metadata or {}).get("session_id") or "").strip() or None
         self.ledger.append_event(task.id, "worker.input", {
             "prompt": request.prompt,
             "allowed_tools": list(allowed_tools) if allowed_tools is not None else None,
+            "session_id": session_id,
         })
         self.ledger.append_event(task.id, "worker.submitted", {"realm": request.realm})
         self.ledger.set_task_state(task.id, RUNNING)
@@ -65,8 +67,8 @@ class PaimonWorkerAdapter:
             try:
                 answer = run_daily_briefing()
                 if self.orchestrator.memory is not None:
-                    self.orchestrator.memory.add("user", request.prompt)
-                    self.orchestrator.memory.add("assistant", answer)
+                    self.orchestrator.memory.add("user", request.prompt, session_id=session_id, task_id=task.id)
+                    self.orchestrator.memory.add("assistant", answer, session_id=session_id, task_id=task.id)
             except Exception as exc:  # noqa: BLE001 - deterministic workflow errors become visible task failures
                 self.ledger.append_event(task.id, "worker.failed", {"error": str(exc)})
                 self.ledger.set_task_state(task.id, FAILED, {"error": str(exc)})
@@ -75,7 +77,7 @@ class PaimonWorkerAdapter:
             self.ledger.set_task_state(task.id, COMPLETE)
             return WorkerResult(task.id, WORKER_COMPLETE, answer)
 
-        prior = self.orchestrator.memory.messages() if self.orchestrator.memory is not None else []
+        prior = self.orchestrator.memory.messages(session_id=session_id) if self.orchestrator.memory is not None else []
         try:
             answer = self.orchestrator.execute_turn(
                 prior + [{"role": "user", "content": request.prompt}],
@@ -87,7 +89,7 @@ class PaimonWorkerAdapter:
             self.ledger.set_task_state(task.id, FAILED, {"error": str(exc)})
             return WorkerResult(task.id, FAILED, str(exc))
 
-        return self._finish_turn(task.id, answer, user_prompt=request.prompt)
+        return self._finish_turn(task.id, answer, user_prompt=request.prompt, session_id=session_id)
 
     def status(self, task_id: str) -> WorkerResult:
         task = self.ledger.get_task(task_id)
@@ -173,7 +175,8 @@ class PaimonWorkerAdapter:
             "result": result,
         })
         events = self.ledger.list_events(resume.task_id)
-        prior = self.orchestrator.memory.messages() if self.orchestrator.memory is not None else []
+        session_id = str(original.get("session_id") or "").strip() or None
+        prior = self.orchestrator.memory.messages(session_id=session_id) if self.orchestrator.memory is not None else []
         original_prompt = str(original.get("prompt", ""))
         working = prior + [{"role": "user", "content": original_prompt}]
         for event in events:
@@ -202,6 +205,7 @@ class PaimonWorkerAdapter:
             answer,
             {"approval_id": resume.approval_id},
             user_prompt=original_prompt,
+            session_id=session_id,
         )
 
     def _finish_turn(
@@ -211,6 +215,7 @@ class PaimonWorkerAdapter:
         state_payload: dict | None = None,
         *,
         user_prompt: str | None = None,
+        session_id: str | None = None,
     ) -> WorkerResult:
         """Preserve waiting/terminal states set during the turn before completing."""
         current = self.ledger.get_task(task_id)
@@ -220,8 +225,8 @@ class PaimonWorkerAdapter:
             return WorkerResult(task_id, current.state, answer)
 
         if self.orchestrator.memory is not None and user_prompt is not None:
-            self.orchestrator.memory.add("user", user_prompt)
-            self.orchestrator.memory.add("assistant", answer)
+            self.orchestrator.memory.add("user", user_prompt, session_id=session_id, task_id=task_id)
+            self.orchestrator.memory.add("assistant", answer, session_id=session_id, task_id=task_id)
         self.ledger.append_event(task_id, "worker.completed", {"message": answer})
         self.ledger.set_task_state(task_id, COMPLETE, state_payload)
         return WorkerResult(task_id, WORKER_COMPLETE, answer)
