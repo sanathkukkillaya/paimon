@@ -64,6 +64,8 @@ class PwaDesktopWindow:
         script = self.root / "pwa_server.py"
         if not script.is_file():
             raise RuntimeError(f"PWA server entry point is missing: {script}")
+        venv_python = self.root / "venv" / "Scripts" / "python.exe"
+        python_exe = str(venv_python) if venv_python.is_file() else sys.executable
         log_path = self.root / "data" / "realms" / self.realm / "pwa-server.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8") as log_file:
@@ -72,7 +74,7 @@ class PwaDesktopWindow:
             if os.name == "nt":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             self._server = subprocess.Popen(
-                [sys.executable, str(script), "--realm", self.realm], **kwargs
+                [python_exe, str(script), "--realm", self.realm], **kwargs
             )
 
         deadline = time.monotonic() + 20

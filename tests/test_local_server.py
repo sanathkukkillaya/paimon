@@ -51,6 +51,18 @@ class LocalServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_loopback_bind("0.0.0.0")
 
+    def test_create_local_server_rejects_duplicate_port_bind_on_windows(self):
+        api1 = self.build_api(RealmConfig(name="personal", pwa_enabled=True))
+        api2 = self.build_api(RealmConfig(name="personal", pwa_enabled=True))
+        server1 = create_local_server(api1, port=0)
+        try:
+            port = server1.server_address[1]
+            with self.assertRaises(OSError):
+                server2 = create_local_server(api2, port=port)
+                server2.server_close()
+        finally:
+            server1.server_close()
+
     def test_private_proxy_identity_scopes_rate_limits_and_audit(self):
         self.assertEqual(
             _request_peer({"tailscale-user-login": "creator@example.com"}, ("127.0.0.1", 1234)),

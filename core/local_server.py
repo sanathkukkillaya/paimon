@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import re
+import socket
 import threading
 import time
 from collections import defaultdict, deque
@@ -237,6 +239,17 @@ def dispatch_http(
     return response.status, response.to_json().encode("utf-8")
 
 
+class _ExclusiveLoopbackHTTPServer(ThreadingHTTPServer):
+    """Fail fast on Windows if another server already owns the port."""
+
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def create_local_server(
     api: LocalPaimonApi,
     host: str = "127.0.0.1",
@@ -248,7 +261,7 @@ def create_local_server(
     """Create, but do not start, an opt-in loopback API and same-origin PWA server."""
     host = validate_loopback_bind(host)
     guard = _RequestGuard(api, rate_limit, rate_window_seconds)
-    server = ThreadingHTTPServer((host, int(port)), make_handler(api, guard))
+    server = _ExclusiveLoopbackHTTPServer((host, int(port)), make_handler(api, guard))
     server.daemon_threads = True
     return server
 
