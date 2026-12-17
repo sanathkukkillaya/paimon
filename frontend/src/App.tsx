@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Menu, PanelRightClose, PanelRightOpen } from "lucide-react";
+import { Menu, PanelRightClose, PanelRightOpen, X } from "lucide-react";
 import type { A2uiAction } from "@/a2ui/types";
 import { A2uiSurfaceRenderer } from "@/a2ui/SurfaceRenderer";
 import { approvalToA2uiSurface, factProposalToA2uiSurface } from "@/a2ui/adapters";
@@ -22,6 +22,12 @@ import {
 import type { PaimonState, RealmInfo, TaskEvent } from "@/lib/types";
 
 const ACTIVE_SESSION_STORAGE_KEY = "paimon-active-session";
+
+interface PendingSubmission {
+  sessionId: string;
+  taskId: string;
+  prompt: string;
+}
 
 export function App() {
   const initialStored = React.useMemo(() => readStoredToken(), []);
@@ -49,18 +55,37 @@ export function App() {
   });
   const [activeTab, setActiveTab] = React.useState<NavTab>("chat");
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
-  const [inspectorOpen, setInspectorOpen] = React.useState(true);
+  const [inspectorOpen, setInspectorOpen] = React.useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1280 : true,
+  );
   const [connected, setConnected] = React.useState(false);
 
-  const [busy, setBusy] = React.useState(false);
   const [actionBusy, setActionBusy] = React.useState(false);
-  const [taskError, setTaskError] = React.useState("");
-  const [pendingPrompt, setPendingPrompt] = React.useState<string | null>(null);
-  const [activeTaskId, setActiveTaskId] = React.useState<string | null>(null);
+  const [globalError, setGlobalError] = React.useState("");
+  const [sessionErrors, setSessionErrors] = React.useState<Record<string, string>>({});
+  const [pendingSubmissions, setPendingSubmissions] = React.useState<Record<string, PendingSubmission>>({});
   const [taskProgress, setTaskProgress] = React.useState<Map<string, string>>(new Map());
 
   const activeSessionRef = React.useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
+  const pendingRef = React.useRef(pendingSubmissions);
+  pendingRef.current = pendingSubmissions;
+
+  const setSessionError = React.useCallback((sid: string | null, message: string) => {
+    if (!sid) {
+      setGlobalError(message);
+      return;
+    }
+    setSessionErrors((prev) => {
+      if (!message) {
+        if (!(sid in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[sid];
+        return copy;
+      }
+      return { ...prev, [sid]: message };
+    });
+  }, []);
 
   const lock = React.useCallback((message = "") => {
     clearStoredTokens();
@@ -68,8 +93,9 @@ export function App() {
     setAuthenticated(false);
     setConnected(false);
     setConnecting(false);
-    setActiveTaskId(null);
-    setPendingPrompt(null);
+    setPendingSubmissions({});
+    setSessionErrors({});
+    setGlobalError("");
     setLoginError(message);
   }, []);
 
@@ -92,17 +118,31 @@ export function App() {
     async (explicitSessionId?: string | null, authToken?: string) => {
       const tok = authToken ?? token;
       if (!tok) return;
-      const sid = explicitSessionId !== undefined ? explicitSessionId : activeSessionRef.current;
-      const query = sid ? `?session_id=${encodeURIComponent(sid)}` : "";
+      const requestedSid = explicitSessionId !== undefined ? explicitSessionId : activeSessionRef.current;
+      const query = requestedSid ? `?session_id=${encodeURIComponent(requestedSid)}` : "";
       try {
         const next = await apiRequest<PaimonState>(`/state${query}`, tok, {}, handleUnauthorized);
-        setState(next);
-        if (!sid && next.active_session) {
+        const currentSid = activeSessionRef.current;
+        const staleMessages = requestedSid !== null && currentSid !== null && requestedSid !== currentSid;
+
+        setState((prev) => ({
+          ...next,
+          messages: staleMessages ? prev.messages : next.messages,
+        }));
+
+        if (!requestedSid && next.active_session && !currentSid) {
           selectSession(next.active_session);
-        } else if (sid && !next.sessions.some((s) => s.id === sid) && next.sessions.length > 0 && !pendingPrompt) {
+        } else if (
+          requestedSid &&
+          requestedSid === currentSid &&
+          !next.sessions.some((s) => s.id === requestedSid) &&
+          next.sessions.length > 0 &&
+          !pendingRef.current[requestedSid]
+        ) {
           // If the currently viewed session was deleted elsewhere, jump to latest.
           selectSession(next.sessions[0].id);
         }
+
         const running = (next.tasks || []).filter((t) => t.state === "running");
         if (running.length > 0) {
           const entries = await Promise.all(
@@ -130,7 +170,7 @@ export function App() {
         setConnected(false);
       }
     },
-    [token, handleUnauthorized, selectSession, pendingPrompt],
+    [token, handleUnauthorized, selectSession],
   );
 
   const connect = React.useCallback(
@@ -181,7 +221,7 @@ export function App() {
 
   const handleNewChat = async () => {
     if (!token) return;
-    setTaskError("");
+    setGlobalError("");
     const sid = newId().replaceAll("-", "").slice(0, 12);
     try {
       await apiRequest<{ session: { id: string } }>(
@@ -191,14 +231,18 @@ export function App() {
         handleUnauthorized,
       );
       selectSession(sid);
+      setState((prev) => ({ ...prev, messages: [] }));
       await refreshState(sid);
     } catch (err) {
-      setTaskError(err instanceof Error ? err.message : "Could not create chat");
+      setGlobalError(err instanceof Error ? err.message : "Could not create chat");
     }
   };
 
   const handleSelectSession = async (sid: string) => {
+    if (sid === activeSessionRef.current) return;
+    setGlobalError("");
     selectSession(sid);
+    setState((prev) => ({ ...prev, messages: [] }));
     await refreshState(sid);
   };
 
@@ -213,7 +257,7 @@ export function App() {
       );
       await refreshState();
     } catch (err) {
-      setTaskError(err instanceof Error ? err.message : "Could not rename chat");
+      setSessionError(sid, err instanceof Error ? err.message : "Could not rename chat");
     }
   };
 
@@ -226,34 +270,45 @@ export function App() {
         { method: "POST", body: JSON.stringify({}) },
         handleUnauthorized,
       );
+      setPendingSubmissions((prev) => {
+        if (!(sid in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[sid];
+        return copy;
+      });
+      setSessionError(sid, "");
       const remaining = state.sessions.filter((s) => s.id !== sid);
       const nextSid = sid === activeSessionId ? (remaining[0]?.id ?? null) : activeSessionId;
       selectSession(nextSid);
+      if (sid === activeSessionId) {
+        setState((prev) => ({ ...prev, messages: [] }));
+      }
       await refreshState(nextSid);
     } catch (err) {
-      setTaskError(err instanceof Error ? err.message : "Could not delete chat");
+      setSessionError(sid, err instanceof Error ? err.message : "Could not delete chat");
     }
   };
 
   const handleClearSession = async () => {
     if (!token) return;
+    const sid = activeSessionRef.current;
     try {
       await apiRequest(
         "/conversation/reset",
         token,
-        { method: "POST", body: JSON.stringify({ session_id: activeSessionId }) },
+        { method: "POST", body: JSON.stringify({ session_id: sid }) },
         handleUnauthorized,
       );
-      await refreshState();
+      await refreshState(sid);
     } catch (err) {
-      setTaskError(err instanceof Error ? err.message : "Could not clear chat");
+      setSessionError(sid, err instanceof Error ? err.message : "Could not clear chat");
     }
   };
 
   const handleSend = async (prompt: string) => {
-    if (!token || busy) return;
-    setTaskError("");
-    let sid = activeSessionId;
+    if (!token) return;
+    setGlobalError("");
+    let sid = activeSessionRef.current;
     if (!sid) {
       sid = newId().replaceAll("-", "").slice(0, 12);
       try {
@@ -265,15 +320,19 @@ export function App() {
         );
         selectSession(sid);
       } catch (err) {
-        setTaskError(err instanceof Error ? err.message : "Could not start chat session");
+        setGlobalError(err instanceof Error ? err.message : "Could not start chat session");
         return;
       }
     }
+    if (pendingRef.current[sid]) return;
 
+    const targetSid = sid;
     const taskId = newId();
-    setActiveTaskId(taskId);
-    setPendingPrompt(prompt);
-    setBusy(true);
+    setSessionError(targetSid, "");
+    setPendingSubmissions((prev) => ({
+      ...prev,
+      [targetSid]: { sessionId: targetSid, taskId, prompt },
+    }));
     try {
       const result = await apiRequest<{ task: { state: string; message?: string } }>(
         "/tasks",
@@ -284,21 +343,24 @@ export function App() {
             task_id: taskId,
             prompt,
             realm: realm?.realm || "personal",
-            session_id: sid,
+            session_id: targetSid,
           }),
         },
         handleUnauthorized,
       );
       if (result.task.state === "failed" && result.task.message) {
-        setTaskError(result.task.message);
+        setSessionError(targetSid, result.task.message);
       }
-      await refreshState(sid);
+      await refreshState(activeSessionRef.current ?? targetSid);
     } catch (err) {
-      setTaskError(err instanceof Error ? err.message : "Request failed");
+      setSessionError(targetSid, err instanceof Error ? err.message : "Request failed");
     } finally {
-      setPendingPrompt(null);
-      setActiveTaskId(null);
-      setBusy(false);
+      setPendingSubmissions((prev) => {
+        if (prev[targetSid]?.taskId !== taskId) return prev;
+        const copy = { ...prev };
+        delete copy[targetSid];
+        return copy;
+      });
     }
   };
 
@@ -306,19 +368,28 @@ export function App() {
     if (!token) return;
     try {
       await apiRequest(`/tasks/${encodeURIComponent(taskId)}/cancel`, token, { method: "POST" }, handleUnauthorized);
-      if (activeTaskId === taskId) {
-        setActiveTaskId(null);
-        setPendingPrompt(null);
-      }
+      setPendingSubmissions((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [sid, sub] of Object.entries(next)) {
+          if (sub.taskId === taskId) {
+            delete next[sid];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
       await refreshState();
     } catch (err) {
-      setTaskError(err instanceof Error ? err.message : "Cancel failed");
+      setSessionError(activeSessionRef.current, err instanceof Error ? err.message : "Cancel failed");
     }
   };
 
   const handleA2uiAction = async (action: A2uiAction) => {
     if (!token || actionBusy) return;
-    setTaskError("");
+    const sid = activeSessionRef.current;
+    setSessionError(sid, "");
+    setGlobalError("");
     setActionBusy(true);
     try {
       const ctx = action.context || {};
@@ -333,7 +404,7 @@ export function App() {
           handleUnauthorized,
         );
         if (res.task?.state === "failed" && res.task?.message) {
-          setTaskError(res.task.message);
+          setSessionError(sid, res.task.message);
         }
       } else if (action.name === "proposal.decide") {
         const id = String(ctx.id || "");
@@ -347,7 +418,7 @@ export function App() {
       }
       await refreshState();
     } catch (err) {
-      setTaskError(err instanceof Error ? err.message : "Action failed");
+      setSessionError(sid, err instanceof Error ? err.message : "Action failed");
     } finally {
       setActionBusy(false);
     }
@@ -377,12 +448,109 @@ export function App() {
   const realmLabel = realm?.label || realm?.realm || "personal";
   const realmColor = realm?.color || "#1f5fbf";
   const realmInk = contrastColor(realmColor);
+  const currentPending = activeSessionId ? pendingSubmissions[activeSessionId] || null : null;
   const activeTask =
-    (activeTaskId && state.tasks.find((t) => t.task_id === activeTaskId)) ||
-    state.tasks.find((t) => t.state === "running") ||
+    (currentPending && state.tasks.find((t) => t.task_id === currentPending.taskId)) ||
+    state.tasks.find(
+      (t) => t.state === "running" && activeSessionId !== null && t.session_id === activeSessionId,
+    ) ||
     null;
   const activeProgressText = activeTask ? taskProgress.get(activeTask.task_id) || null : null;
+  const sessionApprovals = state.approvals.filter(
+    (a) => !a.session_id || (activeSessionId !== null && a.session_id === activeSessionId),
+  );
+  const currentSessionError =
+    (activeSessionId ? sessionErrors[activeSessionId] : "") || globalError;
+  const currentSessionBusy = Boolean(currentPending) || Boolean(activeTask && activeTask.state === "running");
   const pendingCount = state.approvals.length + state.proposals.length;
+
+  const inspectorBody = (
+    <div className="flex h-full flex-col bg-[#18191c] text-[#e3e5ea]">
+      <div className="flex items-center justify-between border-b border-[#2b2d34] px-4 py-3 xl:hidden">
+        <span className="text-xs font-bold uppercase tracking-wider text-[#9aa0aa]">
+          Memory &amp; Review
+        </span>
+        <button
+          type="button"
+          onClick={() => setInspectorOpen(false)}
+          aria-label="Close memory panel"
+          className="rounded-lg p-1.5 text-[#9aa0aa] hover:bg-[#24262b] hover:text-[#e3e5ea] cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="flex-1 overflow-y-auto p-4 space-y-5">
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#9aa0aa]">
+              Pending Approvals
+            </h2>
+            <Badge tone={state.approvals.length > 0 ? "warn" : "neutral"}>
+              {state.approvals.length}
+            </Badge>
+          </div>
+          {state.approvals.length === 0 ? (
+            <p className="text-xs text-[#727782]">No actions waiting for approval.</p>
+          ) : (
+            state.approvals.map((item) => (
+              <A2uiSurfaceRenderer
+                key={item.approval_id}
+                surface={approvalToA2uiSurface(item)}
+                busy={actionBusy}
+                onAction={handleA2uiAction}
+              />
+            ))
+          )}
+        </div>
+
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#9aa0aa]">
+              Fact Proposals
+            </h2>
+            <Badge tone={state.proposals.length > 0 ? "accent" : "neutral"}>
+              {state.proposals.length}
+            </Badge>
+          </div>
+          {state.proposals.length === 0 ? (
+            <p className="text-xs text-[#727782]">No proposed memory updates.</p>
+          ) : (
+            state.proposals.map((item) => (
+              <A2uiSurfaceRenderer
+                key={item.id}
+                surface={factProposalToA2uiSurface(item)}
+                busy={actionBusy}
+                onAction={handleA2uiAction}
+              />
+            ))
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#9aa0aa]">
+              Known Facts
+            </h2>
+            <Badge>{state.facts.length}</Badge>
+          </div>
+          {state.facts.length === 0 ? (
+            <p className="text-xs text-[#727782]">No saved facts yet.</p>
+          ) : (
+            <ul className="space-y-1.5 text-xs text-[#c4c7cf]">
+              {state.facts.slice(0, 12).map((fact, i) => (
+                <li
+                  key={`${i}-${fact.slice(0, 12)}`}
+                  className="rounded-xl bg-[#1b1c1f] border border-[#2b2d34] px-3 py-2 break-words"
+                >
+                  {fact}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-[#131314] text-[#e3e5ea]">
@@ -443,7 +611,7 @@ export function App() {
               type="button"
               onClick={() => setInspectorOpen((v) => !v)}
               aria-label="Toggle right panel"
-              className="hidden xl:inline-flex items-center gap-1.5 rounded-xl border border-[#353841] bg-[#1b1c1f] px-2.5 py-1.5 text-xs text-[#9aa0aa] hover:text-[#e3e5ea] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#353841] bg-[#1b1c1f] px-2.5 py-1.5 text-xs text-[#9aa0aa] hover:text-[#e3e5ea] cursor-pointer"
             >
               {inspectorOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
               <span>{pendingCount > 0 ? `Review (${pendingCount})` : "Memory"}</span>
@@ -457,13 +625,13 @@ export function App() {
             realmLabel={realmLabel}
             realmNotice={realm?.notice || ""}
             messages={state.messages}
-            pendingOptimisticPrompt={pendingPrompt}
+            pendingOptimisticPrompt={currentPending?.prompt || null}
             activeTask={activeTask}
             activeProgressText={activeProgressText}
-            approvals={state.approvals}
+            approvals={sessionApprovals}
             proposals={state.proposals}
-            busy={busy}
-            error={taskError}
+            busy={currentSessionBusy}
+            error={currentSessionError}
             actionBusy={actionBusy}
             onSend={handleSend}
             onCancelTask={handleCancelTask}
@@ -497,73 +665,19 @@ export function App() {
 
       {/* Wide-screen Inspector Panel */}
       {inspectorOpen && (
-        <aside className="hidden xl:flex w-80 shrink-0 flex-col border-l border-[#2b2d34] bg-[#18191c] overflow-y-auto p-4 space-y-5">
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-[#9aa0aa]">
-                Pending Approvals
-              </h2>
-              <Badge tone={state.approvals.length > 0 ? "warn" : "neutral"}>
-                {state.approvals.length}
-              </Badge>
-            </div>
-            {state.approvals.length === 0 ? (
-              <p className="text-xs text-[#727782]">No actions waiting for approval.</p>
-            ) : (
-              state.approvals.map((item) => (
-                <A2uiSurfaceRenderer
-                  key={item.approval_id}
-                  surface={approvalToA2uiSurface(item)}
-                  busy={actionBusy}
-                  onAction={handleA2uiAction}
-                />
-              ))
-            )}
-          </div>
-
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-[#9aa0aa]">
-                Fact Proposals
-              </h2>
-              <Badge tone={state.proposals.length > 0 ? "accent" : "neutral"}>
-                {state.proposals.length}
-              </Badge>
-            </div>
-            {state.proposals.length === 0 ? (
-              <p className="text-xs text-[#727782]">No proposed memory updates.</p>
-            ) : (
-              state.proposals.map((item) => (
-                <A2uiSurfaceRenderer
-                  key={item.id}
-                  surface={factProposalToA2uiSurface(item)}
-                  busy={actionBusy}
-                  onAction={handleA2uiAction}
-                />
-              ))
-            )}
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-[#9aa0aa]">
-                Known Facts
-              </h2>
-              <Badge>{state.facts.length}</Badge>
-            </div>
-            {state.facts.length === 0 ? (
-              <p className="text-xs text-[#727782]">No saved facts yet.</p>
-            ) : (
-              <ul className="space-y-1.5 text-xs text-[#c4c7cf]">
-                {state.facts.slice(0, 12).map((fact, i) => (
-                  <li key={`${i}-${fact.slice(0, 12)}`} className="rounded-xl bg-[#1b1c1f] border border-[#2b2d34] px-3 py-2 break-words">
-                    {fact}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+        <aside className="hidden xl:flex w-80 shrink-0 flex-col border-l border-[#2b2d34] bg-[#18191c] overflow-hidden">
+          {inspectorBody}
         </aside>
+      )}
+
+      {/* Mobile / Narrow Slide-over Inspector Drawer */}
+      {inspectorOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end xl:hidden">
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs" onClick={() => setInspectorOpen(false)} />
+          <div className="relative z-10 h-full w-80 max-w-[85vw] border-l border-[#2b2d34] bg-[#18191c] shadow-2xl">
+            {inspectorBody}
+          </div>
+        </div>
       )}
     </div>
   );

@@ -176,6 +176,25 @@ class SubprocessWorkerTests(unittest.TestCase):
         self.assertEqual(adapter.memory.dir, self.config.memory_dir)
         self.assertEqual(adapter.memory.messages(), [{"role": "user", "content": "hello realm"}])
 
+    def test_submit_records_session_id_and_expired_approval_fails_cleanly(self):
+        adapter = SubprocessPaimonWorkerAdapter(self.config, popen_factory=self.factory())
+        adapter.submit(WorkerRequest(
+            task_id="task-sess", prompt="hello", realm="personal", metadata={"session_id": "sess-1"},
+        ))
+        events = adapter.events("task-sess")
+        input_events = [e for e in events if e.type == "worker.input"]
+        self.assertEqual(len(input_events), 1)
+        self.assertEqual(input_events[0].payload.get("session_id"), "sess-1")
+
+        expired = adapter.approvals.create_pending(
+            "current_time", {}, RiskTier.APPROVAL_REQUIRED, task_id="task-sess", expiry_seconds=-1,
+        )
+        from celestia.worker import ApprovalResume
+        resumed = adapter.resume_approval(ApprovalResume(task_id="task-sess", approval_id=expired.id, approved=True))
+        self.assertEqual(resumed.state, "failed")
+        self.assertIn("expired", resumed.message)
+        self.assertEqual(adapter.approvals.list(status="pending"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

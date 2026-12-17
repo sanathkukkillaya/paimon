@@ -96,6 +96,13 @@ class SubprocessPaimonWorkerAdapter:
                 requested_tools = tuple(configured_tools) if requested_tools is None else tuple(
                     tool for tool in requested_tools if tool in allowed
                 )
+            session_id = str((request.metadata or {}).get("session_id") or "").strip() or None
+            if not any(event.type == "worker.input" for event in self.ledger.list_events(request.task_id)):
+                self.ledger.append_event(request.task_id, "worker.input", {
+                    "prompt": request.prompt,
+                    "allowed_tools": list(requested_tools) if requested_tools is not None else None,
+                    "session_id": session_id,
+                })
             payload = {"operation": "submit", "realm_config": {
                 "name": self.config.realm.name,
                 "env_file": str(Path(self.config.realm.env_file).resolve()),
@@ -157,6 +164,16 @@ class SubprocessPaimonWorkerAdapter:
         if approval.status == PENDING:
             ok, message = self.approvals.approve(resume.approval_id)
             if not ok:
+                if "expired" in message.lower():
+                    self.approvals.reject(resume.approval_id)
+                    self.ledger.append_event(resume.task_id, "worker.approval_failed", {
+                        "approval_id": resume.approval_id,
+                        "message": message,
+                    })
+                    self.ledger.set_task_state(resume.task_id, FAILED, {
+                        "approval_id": resume.approval_id,
+                        "error": message,
+                    })
                 return WorkerResult(resume.task_id, FAILED, message)
             approval = self.approvals.get(resume.approval_id)
         if approval.status == EXECUTED:

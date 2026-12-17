@@ -10,6 +10,7 @@ import hmac
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
+from celestia.approvals import _is_expired
 from celestia.realm import validate_realm_config
 from celestia.worker import ApprovalResume, WorkerRequest, WorkerResult
 from core.worker_adapter import PaimonWorkerAdapter
@@ -192,17 +193,38 @@ class LocalPaimonApi:
         facts = memory.facts() if memory is not None else []
         return [str(fact) for fact in facts]
 
+    def _task_session_ids(self) -> dict[str, str | None]:
+        ledger = getattr(self.worker, "ledger", None)
+        if ledger is None:
+            ledger = getattr(getattr(self.worker, "orchestrator", None), "ledger", None)
+        if ledger is None:
+            return {}
+        data = ledger._load()
+        mapping: dict[str, str | None] = {}
+        for event in data.get("events", []):
+            if event.get("type") != "worker.input":
+                continue
+            tid = str(event.get("task_id") or "").strip()
+            if not tid or tid in mapping:
+                continue
+            payload = event.get("payload") or {}
+            sid = str(payload.get("session_id") or "").strip() or None
+            mapping[tid] = sid
+        return mapping
+
     def _tasks_list(self) -> list[dict]:
         ledger = getattr(self.worker, "ledger", None)
         if ledger is None:
             ledger = getattr(getattr(self.worker, "orchestrator", None), "ledger", None)
         tasks = ledger.list_tasks() if ledger is not None else []
+        session_ids = self._task_session_ids()
         return [
             {
                 "task_id": task.id,
                 "title": task.title,
                 "realm": task.realm,
                 "state": task.state,
+                "session_id": session_ids.get(task.id),
                 "created_at": task.created_at,
                 "updated_at": task.updated_at,
             }
@@ -214,16 +236,19 @@ class LocalPaimonApi:
         if store is None:
             store = getattr(getattr(self.worker, "orchestrator", None), "approval_store", None)
         pending = store.list(status="pending") if store is not None else []
+        session_ids = self._task_session_ids()
         return [
             {
                 "approval_id": item.id,
                 "task_id": item.task_id,
+                "session_id": session_ids.get(item.task_id) if item.task_id else None,
                 "tool": item.tool,
                 "args": item.args,
                 "summary": item.summary,
                 "risk": item.risk,
                 "created_at": item.created_at,
                 "expires_at": item.expires_at,
+                "expired": _is_expired(item),
             }
             for item in pending
         ]

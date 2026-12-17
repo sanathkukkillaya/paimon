@@ -53,11 +53,12 @@ class PaimonWorkerAdapter:
         task = self._ensure_task(request)
         allowed_tools = request.allowed_tools if request.allowed_tools is not None else self.default_allowed_tools
         session_id = str((request.metadata or {}).get("session_id") or "").strip() or None
-        self.ledger.append_event(task.id, "worker.input", {
-            "prompt": request.prompt,
-            "allowed_tools": list(allowed_tools) if allowed_tools is not None else None,
-            "session_id": session_id,
-        })
+        if not any(event.type == "worker.input" for event in self.ledger.list_events(task.id)):
+            self.ledger.append_event(task.id, "worker.input", {
+                "prompt": request.prompt,
+                "allowed_tools": list(allowed_tools) if allowed_tools is not None else None,
+                "session_id": session_id,
+            })
         self.ledger.append_event(task.id, "worker.submitted", {"realm": request.realm})
         self.ledger.set_task_state(task.id, RUNNING)
 
@@ -127,6 +128,16 @@ class PaimonWorkerAdapter:
         if request.status == PENDING:
             ok, message = store.approve(resume.approval_id)
             if not ok:
+                if "expired" in message.lower():
+                    store.reject(resume.approval_id)
+                    self.ledger.append_event(resume.task_id, "worker.approval_failed", {
+                        "approval_id": resume.approval_id,
+                        "message": message,
+                    })
+                    self.ledger.set_task_state(resume.task_id, FAILED, {
+                        "approval_id": resume.approval_id,
+                        "error": message,
+                    })
                 return WorkerResult(resume.task_id, FAILED, message)
             request = store.get(resume.approval_id)
         if request is None or request.status == EXECUTED:

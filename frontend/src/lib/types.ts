@@ -31,6 +31,7 @@ export interface TaskItem {
   title: string;
   realm: string;
   state: "open" | "running" | "waiting_approval" | "complete" | "failed" | "canceled" | "needs_attention" | string;
+  session_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -44,12 +45,14 @@ export interface TaskEvent {
 export interface ApprovalItem {
   approval_id: string;
   task_id: string | null;
+  session_id?: string | null;
   tool: string;
   args: Record<string, unknown>;
   summary: string;
   risk: string;
   created_at: string;
   expires_at?: string | null;
+  expired?: boolean;
 }
 
 export interface FactProposal {

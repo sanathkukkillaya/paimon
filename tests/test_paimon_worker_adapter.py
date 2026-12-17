@@ -303,6 +303,21 @@ class PaimonWorkerAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.memory.get_session("..\\evil")
 
+    def test_resume_expired_approval_closes_pending_request_and_fails_task(self):
+        adapter, _ = self.make_adapter(tool_call("web_search", query="blocked"))
+        adapter.submit(WorkerRequest(task_id="task-exp", prompt="search", metadata={"session_id": "chat-a"}))
+        approval = self.store.list(status=PENDING)[0]
+        records = self.store._load()
+        records[0]["expires_at"] = "2000-01-01T00:00:00+00:00"
+        self.store._save(records)
+
+        result = adapter.resume_approval(ApprovalResume(task_id="task-exp", approval_id=approval.id, approved=True))
+
+        self.assertEqual(result.state, FAILED)
+        self.assertIn("expired", result.message)
+        self.assertEqual(self.store.list(status=PENDING), [])
+        self.assertEqual(self.ledger.get_task("task-exp").state, FAILED)
+
 
 if __name__ == "__main__":
     unittest.main()

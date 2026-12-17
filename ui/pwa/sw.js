@@ -1,5 +1,5 @@
 "use strict";
-const CACHE = "paimon-shell-v8";
+const CACHE = "paimon-shell-v9";
 const SHELL = ["/", "/assets/app.css", "/assets/app.js", "/manifest.webmanifest", "/icon.svg"];
 self.addEventListener("install", (event) => {
   self.skipWaiting();

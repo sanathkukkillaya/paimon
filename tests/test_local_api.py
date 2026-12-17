@@ -362,6 +362,8 @@ class LocalApiTests(unittest.TestCase):
             [("user", "Hello alpha"), ("assistant", "Alpha reply")],
         )
         self.assertEqual(len(state_a.body["sessions"]), 2)
+        task_sessions = {t["task_id"]: t["session_id"] for t in state_a.body["tasks"]}
+        self.assertEqual(task_sessions, {"t-a": "alpha", "t-b": "beta"})
 
         renamed = api.handle(
             "POST",
@@ -385,6 +387,38 @@ class LocalApiTests(unittest.TestCase):
             body=json.dumps({"session_id": "../escape"}),
         )
         self.assertEqual(bad_sid.status, 400)
+
+    def test_state_exposes_approval_session_id_and_expiry_status(self):
+        api, managed = self.build_api(tool_call("web_search", query="blocked"), final("waiting"))
+        api.handle(
+            "POST",
+            "/tasks",
+            headers=self.auth(),
+            body=json.dumps({"task_id": "t-exp", "prompt": "search", "session_id": "alpha"}),
+        )
+        approval = managed.approval_store.list(status=PENDING)[0]
+
+        fresh_state = api.handle("GET", "/state?session_id=alpha", headers=self.auth())
+        self.assertEqual(fresh_state.body["approvals"][0]["session_id"], "alpha")
+        self.assertFalse(fresh_state.body["approvals"][0]["expired"])
+
+        records = managed.approval_store._load()
+        records[0]["expires_at"] = "2000-01-01T00:00:00+00:00"
+        managed.approval_store._save(records)
+
+        expired_state = api.handle("GET", "/state?session_id=alpha", headers=self.auth())
+        self.assertTrue(expired_state.body["approvals"][0]["expired"])
+
+        resumed = api.handle(
+            "POST",
+            f"/approvals/{approval.id}",
+            headers=self.auth(),
+            body=json.dumps({"task_id": "t-exp", "approved": True}),
+        )
+        self.assertEqual(resumed.status, 200)
+        self.assertEqual(resumed.body["task"]["state"], "failed")
+        self.assertIn("expired", resumed.body["task"]["message"])
+        self.assertEqual(api.handle("GET", "/approvals", headers=self.auth()).body["approvals"], [])
 
 
 if __name__ == "__main__":
