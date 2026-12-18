@@ -1,12 +1,12 @@
 import * as React from "react";
 import { ArrowUp, Check, Copy, Sparkles, Square } from "lucide-react";
 import { A2uiSurfaceRenderer } from "@/a2ui/SurfaceRenderer";
-import { approvalToA2uiSurface, factProposalToA2uiSurface } from "@/a2ui/adapters";
+import { approvalToA2uiSurface, factProposalToA2uiSurface, skillProposalToA2uiSurface } from "@/a2ui/adapters";
 import type { A2uiAction } from "@/a2ui/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MarkdownMessage } from "@/components/MarkdownMessage";
-import type { ApprovalItem, ChatMessage, FactProposal, TaskItem } from "@/lib/types";
+import type { ApprovalItem, ChatMessage, FactProposal, SkillProposal, TaskItem } from "@/lib/types";
 
 interface ChatViewProps {
   realmLabel: string;
@@ -17,6 +17,7 @@ interface ChatViewProps {
   activeProgressText: string | null;
   approvals: ApprovalItem[];
   proposals: FactProposal[];
+  skillProposals: SkillProposal[];
   busy: boolean;
   error: string;
   actionBusy: boolean;
@@ -59,6 +60,7 @@ export function ChatView({
   activeProgressText,
   approvals,
   proposals,
+  skillProposals,
   busy,
   error,
   actionBusy,
@@ -84,7 +86,7 @@ export function ChatView({
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [visibleMessages.length, approvals.length, proposals.length, activeTask?.state, activeProgressText]);
+  }, [visibleMessages.length, approvals.length, proposals.length, skillProposals.length, activeTask?.state, activeProgressText]);
 
   const resizeTextarea = (el: HTMLTextAreaElement | null) => {
     if (!el) return;
@@ -203,6 +205,21 @@ export function ChatView({
                 <div key={item.id} className="sm:pl-10">
                   <A2uiSurfaceRenderer
                     surface={factProposalToA2uiSurface(item)}
+                    busy={actionBusy}
+                    onAction={onA2uiAction}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Inline A2UI Pending Skill Proposals */}
+          {skillProposals.length > 0 && (
+            <div className="space-y-3 pt-1">
+              {skillProposals.map((item) => (
+                <div key={item.id} className="sm:pl-10">
+                  <A2uiSurfaceRenderer
+                    surface={skillProposalToA2uiSurface(item)}
                     busy={actionBusy}
                     onAction={onA2uiAction}
                   />

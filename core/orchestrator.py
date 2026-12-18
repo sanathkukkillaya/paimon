@@ -136,11 +136,14 @@ class Orchestrator:
             skills.load_skills()
         except Exception:
             pass
-        # Let tools (e.g. remember_fact) share this memory instance.
+        # Let tools (e.g. remember_fact, workspace, reminders, skill proposals) share this memory instance.
         try:
-            from tools import notes
+            from tools import notes, reminders as reminder_tools, skills as skill_tools, workspace
 
             notes.set_memory(self.memory)
+            workspace.set_memory(self.memory)
+            reminder_tools.set_memory(self.memory)
+            skill_tools.set_memory(self.memory)
         except Exception:
             pass
 
@@ -271,6 +274,14 @@ class Orchestrator:
             "remember_fact": "proposing a memory update...",
             "daily_briefing": "building your daily briefing...",
             "current_time": "checking the clock...",
+            "list_workspace_files": "listing scoped workspace files...",
+            "search_workspace": f"searching workspace for '{p.get('query', '')}'...",
+            "read_workspace_file": f"reading '{p.get('path', '')}'...",
+            "list_reminders": "checking reminders...",
+            "add_reminder": f"scheduling reminder '{p.get('title', '')}'...",
+            "complete_reminder": "completing reminder...",
+            "dismiss_reminder": "dismissing reminder...",
+            "propose_skill": f"proposing candidate skill '{p.get('name', '')}'...",
         }
         return status_map.get(tool_name, f"running tool '{tool_name}'...")
 

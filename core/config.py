@@ -60,6 +60,31 @@ if not DATA_DIR.is_absolute():
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 SCREENSHOTS_DIR = DATA_DIR / "screenshots"
 
+_notes_env = os.getenv("PAIMON_NOTES_DIR", "").strip()
+NOTES_DIR = Path(_notes_env).expanduser() if _notes_env else DATA_DIR / "notes"
+if not NOTES_DIR.is_absolute():
+    NOTES_DIR = ROOT / NOTES_DIR
+
+
+def _parse_workspace_paths(raw: str) -> tuple[Path, ...]:
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    for part in str(raw or "").replace(os.pathsep, ";").split(";"):
+        item = part.strip()
+        if not item:
+            continue
+        candidate = Path(item).expanduser()
+        if not candidate.is_absolute():
+            candidate = ROOT / candidate
+        resolved = candidate.resolve(strict=False)
+        if resolved not in seen:
+            seen.add(resolved)
+            paths.append(resolved)
+    return tuple(paths)
+
+
+WORKSPACE_PATHS = _parse_workspace_paths(os.getenv("PAIMON_WORKSPACE_PATHS", ""))
+
 # ---------- PC control ----------
 # PAIMON may only open apps on this allowlist. name=command;name=command
 # Unset/empty = built-in curated alias list (tools/pc_control.APP_ALIASES).

@@ -33,12 +33,20 @@ _DEFAULT_RISK_BY_TOOL = {
     "system_status": RiskTier.READ_ONLY,
     "recall_facts": RiskTier.READ_ONLY,
     "daily_briefing": RiskTier.READ_ONLY,
+    "list_workspace_files": RiskTier.READ_ONLY,
+    "search_workspace": RiskTier.READ_ONLY,
+    "read_workspace_file": RiskTier.READ_ONLY,
+    "list_reminders": RiskTier.READ_ONLY,
     "web_search": RiskTier.APPROVAL_REQUIRED,
     "open_app": RiskTier.APPROVAL_REQUIRED,
     "open_application": RiskTier.APPROVAL_REQUIRED,
     "take_screenshot": RiskTier.APPROVAL_REQUIRED,
     "remember_fact": RiskTier.APPROVAL_REQUIRED,
     "forget_fact": RiskTier.APPROVAL_REQUIRED,
+    "add_reminder": RiskTier.APPROVAL_REQUIRED,
+    "complete_reminder": RiskTier.APPROVAL_REQUIRED,
+    "dismiss_reminder": RiskTier.APPROVAL_REQUIRED,
+    "propose_skill": RiskTier.APPROVAL_REQUIRED,
 }
 
 

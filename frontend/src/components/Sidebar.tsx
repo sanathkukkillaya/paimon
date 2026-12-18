@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   Activity,
+  Bell,
   Brain,
   Check,
   ChevronDown,
@@ -17,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import type { RealmInfo, SessionSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export type NavTab = "chat" | "memory" | "activity";
+export type NavTab = "chat" | "memory" | "reminders" | "activity";
 
 interface SidebarProps {
   open: boolean;
@@ -29,6 +30,8 @@ interface SidebarProps {
   activeTab: NavTab;
   pendingApprovalsCount: number;
   pendingProposalsCount: number;
+  pendingRemindersCount: number;
+  dueRemindersCount: number;
   factsCount: number;
   onSelectTab: (tab: NavTab) => void;
   onNewChat: () => void;
@@ -48,6 +51,8 @@ export function Sidebar({
   activeTab,
   pendingApprovalsCount,
   pendingProposalsCount,
+  pendingRemindersCount,
+  dueRemindersCount,
   factsCount,
   onSelectTab,
   onNewChat,
@@ -183,13 +188,37 @@ export function Sidebar({
         >
           <span className="flex items-center gap-2.5">
             <Brain className="h-4 w-4" />
-            <span>Memory & Facts</span>
+            <span>Memory &amp; Skills</span>
           </span>
           {pendingProposalsCount > 0 ? (
             <Badge tone="accent">{pendingProposalsCount}</Badge>
           ) : (
             <span className="text-[11px] text-[#727782]">{factsCount}</span>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onSelectTab("reminders");
+            onClose();
+          }}
+          className={cn(
+            "w-full flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
+            activeTab === "reminders"
+              ? "bg-[#24262b] text-[#ffffff]"
+              : "text-[#9aa0aa] hover:bg-[#202227] hover:text-[#e3e5ea]",
+          )}
+        >
+          <span className="flex items-center gap-2.5">
+            <Bell className={cn("h-4 w-4", dueRemindersCount > 0 && "text-[#fdd663]")} />
+            <span>Reminders</span>
+          </span>
+          {dueRemindersCount > 0 ? (
+            <Badge tone="warn">{dueRemindersCount}</Badge>
+          ) : pendingRemindersCount > 0 ? (
+            <span className="text-[11px] text-[#727782]">{pendingRemindersCount}</span>
+          ) : null}
         </button>
 
         <button

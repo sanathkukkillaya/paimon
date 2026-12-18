@@ -1,4 +1,4 @@
-import type { ApprovalItem, FactProposal } from "@/lib/types";
+import type { ApprovalItem, FactProposal, SkillProposal } from "@/lib/types";
 import { formatTime } from "@/lib/api";
 import type { A2uiSurface } from "./types";
 
@@ -114,6 +114,49 @@ export function factProposalToA2uiSurface(item: FactProposal): A2uiSurface {
         label: "Reject",
         variant: "danger",
         action: { name: "proposal.decide", context: { id: item.id, approved: false } },
+      },
+    ],
+  };
+}
+
+export function skillProposalToA2uiSurface(item: SkillProposal): A2uiSurface {
+  const metaParts: string[] = [];
+  if (item.slug) metaParts.push(`slug: ${item.slug}.py`);
+  if (item.source) metaParts.push(`source: ${item.source}`);
+  if (item.proposed_at) metaParts.push(formatTime(item.proposed_at));
+  return {
+    surfaceId: `skill_proposal:${item.id}`,
+    catalogId: PAIMON_A2UI_CATALOG_ID,
+    dataModel: {
+      id: item.id,
+      badge: "Candidate Skill (Inert)",
+      name: item.name,
+      description: item.description,
+      instructions: item.instructions,
+      meta: metaParts.join(" · "),
+    },
+    components: [
+      { id: "root", type: "Card", children: ["header", "skill-name", "skill-desc", "skill-instr", "meta", "actions"] },
+      { id: "header", type: "Row", children: ["badge"] },
+      { id: "badge", type: "Badge", text: "@/badge", tone: "warn" },
+      { id: "skill-name", type: "Text", text: "@/name", variant: "title" },
+      { id: "skill-desc", type: "Text", text: "@/description", variant: "body" },
+      { id: "skill-instr", type: "CodeBlock", text: "@/instructions" },
+      { id: "meta", type: "Text", text: "@/meta", variant: "muted" },
+      { id: "actions", type: "Row", children: ["btn-approve", "btn-reject"] },
+      {
+        id: "btn-approve",
+        type: "Button",
+        label: "Approve & Install",
+        variant: "primary",
+        action: { name: "skill_proposal.decide", context: { id: item.id, approved: true, install: true } },
+      },
+      {
+        id: "btn-reject",
+        type: "Button",
+        label: "Reject",
+        variant: "danger",
+        action: { name: "skill_proposal.decide", context: { id: item.id, approved: false } },
       },
     ],
   };

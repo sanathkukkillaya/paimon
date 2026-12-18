@@ -65,12 +65,54 @@ export interface FactProposal {
   decided_at?: string | null;
 }
 
+export interface SkillProposal {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  instructions: string;
+  rationale?: string;
+  status: string;
+  source: string;
+  proposed_at?: string | null;
+  decided_at?: string | null;
+  installed_at?: string | null;
+  installed_file?: string | null;
+}
+
+export interface SkillInfo {
+  name: string;
+  description: string;
+  instructions: string;
+  tools: string[];
+  managed_proposal_id?: string | null;
+  installed_file?: string | null;
+}
+
+export interface ReminderItem {
+  id: string;
+  title: string;
+  message: string;
+  due_at: string;
+  recurrence: "none" | "daily" | "weekdays" | "weekly" | string;
+  status: "pending" | "triggered" | "completed" | "dismissed" | string;
+  realm: string;
+  created_at: string;
+  updated_at: string;
+  last_triggered_at?: string | null;
+  source?: string;
+  due?: boolean;
+}
+
 export interface PaimonState {
   active_session: string | null;
   sessions: SessionSummary[];
   tasks: TaskItem[];
   approvals: ApprovalItem[];
   proposals: FactProposal[];
+  skill_proposals: SkillProposal[];
+  skills: SkillInfo[];
+  reminders: ReminderItem[];
   facts: string[];
   messages: ChatMessage[];
 }

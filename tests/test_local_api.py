@@ -420,6 +420,116 @@ class LocalApiTests(unittest.TestCase):
         self.assertIn("expired", resumed.body["task"]["message"])
         self.assertEqual(api.handle("GET", "/approvals", headers=self.auth()).body["approvals"], [])
 
+    def test_skill_proposal_and_skills_routes_require_auth_and_manage_install_lifecycle(self):
+        from core.skill_proposals import SkillProposalStore
+        from core import skills as core_skills
+
+        core_skills.reset_skills()
+        try:
+            realm_cfg = RealmConfig(
+                name="personal",
+                env_file=self.root / ".env.personal",
+                data_dir=self.root / "data",
+                skills_dir=self.root / "realm_skills",
+            )
+            api, managed = self.build_api(final("unused"), realm_config=realm_cfg)
+            store = SkillProposalStore(managed.memory.dir / "skill_proposals.json", skills_dir=realm_cfg.skills_dir)
+            proposal = store.propose("Code Reviewer", "Review PRs sharply.", "Focus on bugs first.")
+
+            self.assertEqual(api.handle("GET", "/skills/proposals", headers={}).status, 401)
+            self.assertEqual(api.handle("GET", "/skills", headers={}).status, 401)
+
+            listed = api.handle("GET", "/skills/proposals", headers=self.auth())
+            self.assertEqual(listed.status, 200)
+            self.assertEqual([p["id"] for p in listed.body["proposals"]], [proposal["id"]])
+
+            state_before = api.handle("GET", "/state", headers=self.auth())
+            self.assertEqual(len(state_before.body["skill_proposals"]), 1)
+            self.assertEqual(list((self.root / "realm_skills").glob("*.py")), [])
+
+            approved = api.handle(
+                "POST",
+                f"/skills/proposals/{proposal['id']}",
+                headers=self.auth(),
+                body=json.dumps({"approved": True}),
+            )
+            self.assertEqual(approved.status, 200)
+            self.assertEqual(approved.body["proposal"]["status"], "installed")
+            self.assertTrue((self.root / "realm_skills" / "code_reviewer.py").is_file())
+
+            # Duplicate approval fails cleanly with 409
+            dup = api.handle(
+                "POST",
+                f"/skills/proposals/{proposal['id']}",
+                headers=self.auth(),
+                body=json.dumps({"approved": False}),
+            )
+            self.assertEqual(dup.status, 409)
+
+            skills_resp = api.handle("GET", "/skills", headers=self.auth())
+            self.assertEqual(skills_resp.status, 200)
+            self.assertIn("Code Reviewer", [s["name"] for s in skills_resp.body["skills"]])
+
+            uninstalled = api.handle(
+                "POST",
+                f"/skills/proposals/{proposal['id']}",
+                headers=self.auth(),
+                body=json.dumps({"action": "uninstall"}),
+            )
+            self.assertEqual(uninstalled.status, 200)
+            self.assertEqual(uninstalled.body["proposal"]["status"], "uninstalled")
+            self.assertFalse((self.root / "realm_skills" / "code_reviewer.py").exists())
+        finally:
+            core_skills.reset_skills()
+
+    def test_reminder_routes_require_auth_and_support_crud_and_run_due(self):
+        api, _ = self.build_api(final("unused"))
+        self.assertEqual(api.handle("GET", "/reminders", headers={}).status, 401)
+        self.assertEqual(api.handle("POST", "/reminders", headers={}, body=json.dumps({"title": "x", "due_at": "+1h"})).status, 401)
+
+        created_due = api.handle(
+            "POST",
+            "/reminders",
+            headers=self.auth(),
+            body=json.dumps({"title": "Pay bills", "due_at": "2020-01-01T00:00:00Z", "message": "Electric"}),
+        )
+        self.assertEqual(created_due.status, 200)
+        rid_due = created_due.body["reminder"]["id"]
+        self.assertTrue(created_due.body["reminder"]["due"])
+
+        created_future = api.handle(
+            "POST",
+            "/reminders",
+            headers=self.auth(),
+            body=json.dumps({"title": "Annual checkup", "due_at": "2099-01-01T00:00:00Z"}),
+        )
+        self.assertEqual(created_future.status, 200)
+        rid_future = created_future.body["reminder"]["id"]
+
+        state = api.handle("GET", "/state", headers=self.auth())
+        self.assertEqual(len(state.body["reminders"]), 2)
+
+        run_due = api.handle("POST", "/reminders/run-due", headers=self.auth(), body="{}")
+        self.assertEqual(run_due.status, 200)
+        self.assertEqual(run_due.body["triggered_count"], 1)
+        self.assertEqual(run_due.body["triggered"][0]["id"], rid_due)
+
+        completed = api.handle("POST", f"/reminders/{rid_due}/complete", headers=self.auth(), body="{}")
+        self.assertEqual(completed.status, 200)
+        self.assertEqual(completed.body["reminder"]["status"], "completed")
+
+        dismissed = api.handle("POST", f"/reminders/{rid_future}/dismiss", headers=self.auth(), body="{}")
+        self.assertEqual(dismissed.status, 200)
+        self.assertEqual(dismissed.body["reminder"]["status"], "dismissed")
+
+        bad = api.handle(
+            "POST",
+            "/reminders",
+            headers=self.auth(),
+            body=json.dumps({"title": "", "due_at": "+10m"}),
+        )
+        self.assertEqual(bad.status, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

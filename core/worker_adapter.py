@@ -35,10 +35,12 @@ class PaimonWorkerAdapter:
         orchestrator: Orchestrator,
         ledger: FileLedger,
         default_allowed_tools: Iterable[str] | None = None,
+        skills_dir: str | None = None,
     ):
         self.orchestrator = orchestrator
         self.ledger = ledger
         self.default_allowed_tools = None if default_allowed_tools is None else tuple(default_allowed_tools)
+        self.skills_dir = skills_dir
 
     def capabilities(self) -> WorkerCapabilities:
         return WorkerCapabilities(

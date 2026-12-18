@@ -15,9 +15,10 @@ SKILL_INSTRUCTIONS = (
 )
 
 
-@register("daily_briefing", "One-shot briefing: current time + PC status + remembered facts.")
+@register("daily_briefing", "One-shot briefing: current time + PC status + remembered facts + reminders.")
 def daily_briefing() -> str:
     from tools.pc_control import get_system_status
+    from tools.reminders import list_reminders
     from tools.system import current_time
     from tools.notes import recall_facts
 
@@ -25,6 +26,7 @@ def daily_briefing() -> str:
         "BRIEFING\n"
         f"- Time: {current_time()}\n"
         f"- System: {get_system_status()}\n"
+        f"- Reminders:\n{list_reminders('pending')}\n"
         f"- Remembered facts:\n{recall_facts()}"
     )
 

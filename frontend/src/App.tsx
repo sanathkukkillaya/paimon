@@ -2,11 +2,12 @@ import * as React from "react";
 import { Menu, PanelRightClose, PanelRightOpen, X } from "lucide-react";
 import type { A2uiAction } from "@/a2ui/types";
 import { A2uiSurfaceRenderer } from "@/a2ui/SurfaceRenderer";
-import { approvalToA2uiSurface, factProposalToA2uiSurface } from "@/a2ui/adapters";
+import { approvalToA2uiSurface, factProposalToA2uiSurface, skillProposalToA2uiSurface } from "@/a2ui/adapters";
 import { ActivityView } from "@/components/ActivityView";
 import { ChatView, PendingStatusPill } from "@/components/ChatView";
 import { LoginScreen } from "@/components/LoginScreen";
 import { MemoryView } from "@/components/MemoryView";
+import { RemindersView } from "@/components/RemindersView";
 import { Sidebar, type NavTab } from "@/components/Sidebar";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -43,6 +44,9 @@ export function App() {
     tasks: [],
     approvals: [],
     proposals: [],
+    skill_proposals: [],
+    skills: [],
+    reminders: [],
     facts: [],
     messages: [],
   });
@@ -415,10 +419,113 @@ export function App() {
           { method: "POST", body: JSON.stringify({ approved }) },
           handleUnauthorized,
         );
+      } else if (action.name === "skill_proposal.decide") {
+        const id = String(ctx.id || "");
+        const approved = Boolean(ctx.approved);
+        const install = ctx.install === undefined ? true : Boolean(ctx.install);
+        await apiRequest(
+          `/skills/proposals/${encodeURIComponent(id)}`,
+          token,
+          { method: "POST", body: JSON.stringify({ approved, install }) },
+          handleUnauthorized,
+        );
       }
       await refreshState();
     } catch (err) {
       setSessionError(sid, err instanceof Error ? err.message : "Action failed");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleUninstallSkill = async (proposalId: string) => {
+    if (!token || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await apiRequest(
+        `/skills/proposals/${encodeURIComponent(proposalId)}`,
+        token,
+        { method: "POST", body: JSON.stringify({ action: "uninstall" }) },
+        handleUnauthorized,
+      );
+      await refreshState();
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Could not uninstall skill");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCreateReminder = async (payload: {
+    title: string;
+    due_at: string;
+    message: string;
+    recurrence: string;
+  }) => {
+    if (!token) return;
+    setActionBusy(true);
+    try {
+      await apiRequest(
+        "/reminders",
+        token,
+        { method: "POST", body: JSON.stringify(payload) },
+        handleUnauthorized,
+      );
+      await refreshState();
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCompleteReminder = async (id: string) => {
+    if (!token || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await apiRequest(
+        `/reminders/${encodeURIComponent(id)}/complete`,
+        token,
+        { method: "POST", body: JSON.stringify({}) },
+        handleUnauthorized,
+      );
+      await refreshState();
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Could not complete reminder");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDismissReminder = async (id: string) => {
+    if (!token || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await apiRequest(
+        `/reminders/${encodeURIComponent(id)}/dismiss`,
+        token,
+        { method: "POST", body: JSON.stringify({}) },
+        handleUnauthorized,
+      );
+      await refreshState();
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Could not dismiss reminder");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRunDueReminders = async () => {
+    if (!token || actionBusy) return;
+    setActionBusy(true);
+    try {
+      await apiRequest(
+        "/reminders/run-due",
+        token,
+        { method: "POST", body: JSON.stringify({}) },
+        handleUnauthorized,
+      );
+      await refreshState();
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Could not run due reminders");
     } finally {
       setActionBusy(false);
     }
@@ -462,7 +569,12 @@ export function App() {
   const currentSessionError =
     (activeSessionId ? sessionErrors[activeSessionId] : "") || globalError;
   const currentSessionBusy = Boolean(currentPending) || Boolean(activeTask && activeTask.state === "running");
-  const pendingCount = state.approvals.length + state.proposals.length;
+  const skillProposals = state.skill_proposals || [];
+  const skills = state.skills || [];
+  const reminders = state.reminders || [];
+  const dueRemindersCount = reminders.filter((r) => r.due).length;
+  const pendingReviewProposalsCount = state.proposals.length + skillProposals.length;
+  const pendingCount = state.approvals.length + pendingReviewProposalsCount;
 
   const inspectorBody = (
     <div className="flex h-full flex-col bg-[#18191c] text-[#e3e5ea]">
@@ -526,6 +638,29 @@ export function App() {
           )}
         </div>
 
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#9aa0aa]">
+              Skill Proposals
+            </h2>
+            <Badge tone={skillProposals.length > 0 ? "warn" : "neutral"}>
+              {skillProposals.length}
+            </Badge>
+          </div>
+          {skillProposals.length === 0 ? (
+            <p className="text-xs text-[#727782]">No proposed candidate skills.</p>
+          ) : (
+            skillProposals.map((item) => (
+              <A2uiSurfaceRenderer
+                key={item.id}
+                surface={skillProposalToA2uiSurface(item)}
+                busy={actionBusy}
+                onAction={handleA2uiAction}
+              />
+            ))
+          )}
+        </div>
+
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-bold uppercase tracking-wider text-[#9aa0aa]">
@@ -563,7 +698,9 @@ export function App() {
         activeSessionId={activeSessionId}
         activeTab={activeTab}
         pendingApprovalsCount={state.approvals.length}
-        pendingProposalsCount={state.proposals.length}
+        pendingProposalsCount={pendingReviewProposalsCount}
+        pendingRemindersCount={reminders.length}
+        dueRemindersCount={dueRemindersCount}
         factsCount={state.facts.length}
         onSelectTab={setActiveTab}
         onNewChat={handleNewChat}
@@ -596,15 +733,17 @@ export function App() {
               {activeTab === "chat"
                 ? state.sessions.find((s) => s.id === activeSessionId)?.title || "New chat"
                 : activeTab === "memory"
-                  ? "Memory & Facts"
-                  : "Approvals & Tasks"}
+                  ? "Memory & Skills"
+                  : activeTab === "reminders"
+                    ? "Reminders"
+                    : "Approvals & Tasks"}
             </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <PendingStatusPill
               approvalsCount={state.approvals.length}
-              proposalsCount={state.proposals.length}
+              proposalsCount={pendingReviewProposalsCount}
               onClick={() => setActiveTab(state.approvals.length > 0 ? "activity" : "memory")}
             />
             <button
@@ -630,6 +769,7 @@ export function App() {
             activeProgressText={activeProgressText}
             approvals={sessionApprovals}
             proposals={state.proposals}
+            skillProposals={skillProposals}
             busy={currentSessionBusy}
             error={currentSessionError}
             actionBusy={actionBusy}
@@ -643,9 +783,23 @@ export function App() {
         {activeTab === "memory" && (
           <MemoryView
             proposals={state.proposals}
+            skillProposals={skillProposals}
+            skills={skills}
             facts={state.facts}
             actionBusy={actionBusy}
             onA2uiAction={handleA2uiAction}
+            onUninstallSkill={handleUninstallSkill}
+          />
+        )}
+
+        {activeTab === "reminders" && (
+          <RemindersView
+            reminders={reminders}
+            busy={actionBusy}
+            onCreateReminder={handleCreateReminder}
+            onCompleteReminder={handleCompleteReminder}
+            onDismissReminder={handleDismissReminder}
+            onRunDue={handleRunDueReminders}
           />
         )}
 

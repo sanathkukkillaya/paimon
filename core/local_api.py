@@ -7,12 +7,17 @@ from __future__ import annotations
 
 import json
 import hmac
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from celestia.approvals import _is_expired
 from celestia.realm import validate_realm_config
+from celestia.reminders import PENDING as REMINDER_PENDING, VALID_STATUSES as REMINDER_STATUSES, ReminderStore, parse_due_at
 from celestia.worker import ApprovalResume, WorkerRequest, WorkerResult
+from core import skills as core_skills
+from core.skill_proposals import SkillProposalStore, VALID_PROPOSAL_STATUSES
 from core.worker_adapter import PaimonWorkerAdapter
 
 
@@ -71,6 +76,9 @@ class LocalPaimonApi:
                     "tasks": self._tasks_list(),
                     "approvals": self._pending_approvals_list(),
                     "proposals": self._fact_proposals_list("pending"),
+                    "skill_proposals": self._skill_proposals_list("pending"),
+                    "skills": self._skills_list(),
+                    "reminders": self._reminders_list("pending"),
                     "facts": self._facts_list(),
                     "messages": self._conversation_list(active_session),
                 })
@@ -131,6 +139,22 @@ class LocalPaimonApi:
                 return self._list_fact_proposals(query)
             if method == "POST" and len(parts) == 3 and parts[0] == "facts" and parts[1] == "proposals":
                 return self._decide_fact_proposal(parts[2], self._json_body(body))
+            if method == "GET" and parts == ["skills"]:
+                return ApiResponse(200, {"skills": self._skills_list()})
+            if method == "GET" and parts == ["skills", "proposals"]:
+                return self._list_skill_proposals(query)
+            if method == "POST" and len(parts) == 3 and parts[0] == "skills" and parts[1] == "proposals":
+                return self._decide_skill_proposal(parts[2], self._json_body(body))
+            if method == "GET" and parts == ["reminders"]:
+                return self._list_reminders(query)
+            if method == "POST" and parts == ["reminders"]:
+                return self._create_reminder(self._json_body(body))
+            if method == "POST" and parts == ["reminders", "run-due"]:
+                return self._run_due_reminders()
+            if method == "POST" and len(parts) == 3 and parts[0] == "reminders" and parts[2] == "complete":
+                return self._transition_reminder(parts[1], "complete")
+            if method == "POST" and len(parts) == 3 and parts[0] == "reminders" and parts[2] == "dismiss":
+                return self._transition_reminder(parts[1], "dismiss")
             if method == "POST" and parts == ["tasks"]:
                 return self._submit_task(self._json_body(body))
             if method == "GET" and len(parts) == 2 and parts[0] == "tasks":
@@ -160,6 +184,35 @@ class LocalPaimonApi:
         if memory is None:
             memory = getattr(getattr(self.worker, "orchestrator", None), "memory", None)
         return memory
+
+    def _realm_obj(self):
+        return self.realm_config or getattr(getattr(self.worker, "config", None), "realm", None)
+
+    def _realm_name(self) -> str:
+        realm = self._realm_obj()
+        return str(getattr(realm, "name", None) or getattr(self.worker, "default_realm", "personal") or "personal")
+
+    def _skills_dir(self) -> Path:
+        realm = self._realm_obj()
+        raw = getattr(realm, "skills_dir", None) or getattr(self.worker, "skills_dir", None)
+        if raw:
+            return Path(raw)
+        return core_skills.DEFAULT_SKILLS_DIR
+
+    def _skill_proposal_store(self) -> SkillProposalStore | None:
+        memory = self._memory()
+        if memory is None:
+            return None
+        return SkillProposalStore(memory.dir / "skill_proposals.json", skills_dir=self._skills_dir())
+
+    def _reminder_store(self) -> ReminderStore | None:
+        memory = self._memory()
+        if memory is None:
+            return None
+        return ReminderStore(memory.dir / "reminders.json")
+
+    def _is_inprocess_worker(self) -> bool:
+        return getattr(self.worker, "orchestrator", None) is not None
 
     @staticmethod
     def _query_session_id(query: dict[str, list[str]]) -> str | None:
@@ -269,6 +322,61 @@ class LocalPaimonApi:
             for item in proposals
         ]
 
+    def _skill_proposals_list(self, status_filter: str | None) -> list[dict]:
+        store = self._skill_proposal_store()
+        if store is None:
+            return []
+        return store.list(status=status_filter)
+
+    def _skills_list(self) -> list[dict]:
+        store = self._skill_proposal_store()
+        skills_dir = self._skills_dir()
+        active: list[core_skills.Skill] = []
+        if self._is_inprocess_worker():
+            active = core_skills.skills()
+        elif skills_dir.is_dir():
+            # Read-only metadata inspection for subprocess realms without importing untrusted code in host.
+            managed_files = {
+                str(r.get("installed_file"))
+                for r in (store.list(status="installed") if store is not None else [])
+                if r.get("installed_file")
+            }
+            for path in sorted(skills_dir.glob("*.py")):
+                if path.stem == "__init__" or path.stem.startswith("_") or path.name in managed_files:
+                    continue
+                active.append(core_skills.Skill(name=path.stem, module=path.stem))
+        if store is None:
+            return [
+                {
+                    "name": s.name,
+                    "description": s.description,
+                    "instructions": s.instructions,
+                    "tools": list(s.tools),
+                    "managed_proposal_id": None,
+                    "installed_file": None,
+                }
+                for s in active
+            ]
+        return store.list_installed_skills_metadata(active_skills=active)
+
+    def _reminders_list(self, status_filter: str | None) -> list[dict]:
+        store = self._reminder_store()
+        if store is None:
+            return []
+        now = datetime.now(timezone.utc)
+        rows: list[dict] = []
+        for item in store.list(status=status_filter):
+            is_due = False
+            if item.status == REMINDER_PENDING:
+                try:
+                    is_due = parse_due_at(item.due_at, now=now) <= now
+                except ValueError:
+                    is_due = False
+            row = asdict(item)
+            row["due"] = is_due
+            rows.append(row)
+        return rows
+
     def _authorized(self, headers: dict) -> bool:
         for key, value in headers.items():
             if str(key).lower() == "authorization":
@@ -361,6 +469,118 @@ class LocalPaimonApi:
             None,
         )
         return ApiResponse(200, {"ok": True, "message": message, "proposal": updated})
+
+    def _list_skill_proposals(self, query: dict[str, list[str]]) -> ApiResponse:
+        status_values = query.get("status")
+        status_filter: str | None = "pending"
+        if status_values:
+            raw_status = str(status_values[0] or "").strip().lower()
+            if raw_status == "all":
+                status_filter = None
+            elif raw_status in VALID_PROPOSAL_STATUSES:
+                status_filter = raw_status
+            else:
+                raise ValueError(f"status must be one of: {', '.join(VALID_PROPOSAL_STATUSES)}, all")
+        return ApiResponse(200, {"proposals": self._skill_proposals_list(status_filter)})
+
+    def _decide_skill_proposal(self, proposal_id: str, data: dict) -> ApiResponse:
+        store = self._skill_proposal_store()
+        if store is None:
+            return ApiResponse(503, {"error": "skill proposal store is unavailable"})
+        existing = store.get(proposal_id)
+        if existing is None:
+            return ApiResponse(404, {"error": f"No skill proposal found for id: {proposal_id}"})
+
+        reload_inprocess = self._is_inprocess_worker()
+        action = str(data.get("action") or "").strip().lower()
+        if action == "install":
+            if existing.get("status") != "approved":
+                return ApiResponse(409, {"error": f"Skill proposal {proposal_id} is {existing.get('status')}, not approved."})
+            ok, message, updated = store.install_proposal(proposal_id, reload_skills=reload_inprocess)
+            return ApiResponse(200 if ok else 400, {"ok": ok, "message": message, "proposal": updated} if ok else {"error": message})
+        if action == "uninstall":
+            if existing.get("status") != "installed":
+                return ApiResponse(409, {"error": f"Skill proposal {proposal_id} is not installed."})
+            ok, message, updated = store.uninstall_proposal(proposal_id, reload_skills=reload_inprocess)
+            return ApiResponse(200 if ok else 400, {"ok": ok, "message": message, "proposal": updated} if ok else {"error": message})
+
+        approved = data.get("approved")
+        if not isinstance(approved, bool):
+            raise ValueError("approved must be a boolean (or action must be 'install' or 'uninstall')")
+        if existing.get("status") != "pending":
+            return ApiResponse(
+                409,
+                {"error": f"Skill proposal {proposal_id} is already {existing.get('status', 'closed')}."},
+            )
+        install = data.get("install", True)
+        if not isinstance(install, bool):
+            raise ValueError("install must be a boolean")
+        ok, message, updated = store.decide(
+            proposal_id,
+            approve=approved,
+            install=install,
+            reload_skills=reload_inprocess,
+        )
+        if not ok:
+            return ApiResponse(400, {"error": message})
+        return ApiResponse(200, {"ok": True, "message": message, "proposal": updated})
+
+    def _list_reminders(self, query: dict[str, list[str]]) -> ApiResponse:
+        status_values = query.get("status")
+        status_filter: str | None = REMINDER_PENDING
+        if status_values:
+            raw_status = str(status_values[0] or "").strip().lower()
+            if raw_status == "all":
+                status_filter = None
+            elif raw_status in REMINDER_STATUSES:
+                status_filter = raw_status
+            else:
+                raise ValueError(f"status must be one of: {', '.join(REMINDER_STATUSES)}, all")
+        items = self._reminders_list(status_filter)
+        due_count = sum(1 for item in items if item.get("due"))
+        return ApiResponse(200, {"reminders": items, "due_count": due_count})
+
+    def _create_reminder(self, data: dict) -> ApiResponse:
+        store = self._reminder_store()
+        if store is None:
+            return ApiResponse(503, {"error": "reminder store is unavailable"})
+        item = store.add(
+            title=str(data.get("title") or ""),
+            due_at=str(data.get("due_at") or ""),
+            message=str(data.get("message") or ""),
+            recurrence=str(data.get("recurrence") or "none"),
+            realm=self._realm_name(),
+            source="user",
+        )
+        row = asdict(item)
+        row["due"] = parse_due_at(item.due_at) <= datetime.now(timezone.utc)
+        return ApiResponse(200, {"ok": True, "reminder": row})
+
+    def _transition_reminder(self, reminder_id: str, action: str) -> ApiResponse:
+        store = self._reminder_store()
+        if store is None:
+            return ApiResponse(503, {"error": "reminder store is unavailable"})
+        existing = store.get(reminder_id)
+        if existing is None:
+            return ApiResponse(404, {"error": f"No reminder found for id: {reminder_id}"})
+        if action == "complete":
+            ok, message, updated = store.complete(reminder_id)
+        else:
+            ok, message, updated = store.dismiss(reminder_id)
+        if not ok:
+            return ApiResponse(409, {"error": message})
+        return ApiResponse(200, {"ok": True, "message": message, "reminder": asdict(updated) if updated else None})
+
+    def _run_due_reminders(self) -> ApiResponse:
+        store = self._reminder_store()
+        if store is None:
+            return ApiResponse(503, {"error": "reminder store is unavailable"})
+        triggered = store.run_due()
+        return ApiResponse(200, {
+            "ok": True,
+            "triggered_count": len(triggered),
+            "triggered": [asdict(item) for item in triggered],
+        })
 
     def _resume_approval(self, approval_id: str, data: dict) -> ApiResponse:
         task_id = str(data.get("task_id", "")).strip()

@@ -400,6 +400,65 @@ class LocalServerTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_reminders_and_skill_proposals_endpoints_audit_metadata_only(self):
+        from core.skill_proposals import SkillProposalStore
+
+        managed = build_managed_worker(
+            memory_dir=self.root / "memory",
+            ledger_path=self.root / "ledger.json",
+            approvals_path=self.root / "approvals.json",
+            llm=FakeLLM([final("done")]),
+        )
+        realm_cfg = RealmConfig(
+            name="personal",
+            env_file=self.root / ".env.personal",
+            data_dir=self.root / "data",
+            skills_dir=self.root / "realm_skills",
+            pwa_enabled=True,
+        )
+        proposal = SkillProposalStore(
+            managed.memory.dir / "skill_proposals.json",
+            skills_dir=realm_cfg.skills_dir,
+        ).propose("Sensitive Skill", "sensitive-skill-desc", "sensitive-skill-instructions")
+        api = LocalPaimonApi(managed.worker, token="secret", realm_config=realm_cfg)
+        server = create_local_server(api, port=0, rate_limit=20)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            rem_req = urllib.request.Request(
+                base + "/api/reminders",
+                data=json.dumps({"title": "sensitive-reminder-title", "due_at": "+15m"}).encode("utf-8"),
+                headers={"Authorization": "Bearer secret", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(rem_req, timeout=3) as resp:
+                rem_created = json.loads(resp.read())
+            self.assertTrue(rem_created["ok"])
+
+            skill_req = urllib.request.Request(
+                base + f"/api/skills/proposals/{proposal['id']}",
+                data=json.dumps({"approved": True}).encode("utf-8"),
+                headers={"Authorization": "Bearer secret", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(skill_req, timeout=3) as resp:
+                skill_decided = json.loads(resp.read())
+            self.assertEqual(skill_decided["proposal"]["status"], "installed")
+
+            audit = ((self.root / "ledger.json").parent / "audit.jsonl").read_text(encoding="utf-8")
+            self.assertIn("/api/reminders", audit)
+            self.assertIn("/api/skills", audit)
+            self.assertNotIn("sensitive-reminder-title", audit)
+            self.assertNotIn("sensitive-skill-desc", audit)
+            self.assertNotIn("sensitive-skill-instructions", audit)
+            self.assertNotIn(proposal["id"], audit)
+            self.assertNotIn("secret", audit)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

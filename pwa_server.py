@@ -23,10 +23,50 @@ def _enabled(value, default=False) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _handle_autostart_cli(args, *, root: Path, realm: str, target: str) -> int | None:
+    if not (args.install_autostart or args.uninstall_autostart or args.autostart_status):
+        return None
+    from core.windows_scheduler import autostart_status, install_autostart, uninstall_autostart
+
+    if args.autostart_status:
+        ok, msg = autostart_status(target=target, realm=realm)
+        print(msg)
+        return 0 if ok else 1
+    if args.uninstall_autostart:
+        if not getattr(args, "yes", False):
+            reply = input(f"Remove Windows logon autostart task for {target} (realm '{realm}')? [y/N] ").strip().lower()
+            if reply != "y":
+                print("Canceled.")
+                return 0
+        ok, msg = uninstall_autostart(target=target, realm=realm)
+        print(msg)
+        return 0 if ok else 1
+    if args.install_autostart:
+        if not getattr(args, "yes", False):
+            reply = input(
+                f"Register Windows logon autostart task for {target} (realm '{realm}')? [y/N] "
+            ).strip().lower()
+            if reply != "y":
+                print("Canceled; Windows startup was not modified.")
+                return 0
+        ok, msg = install_autostart(root, target=target, realm=realm)
+        print(msg)
+        return 0 if ok else 1
+    return None
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Run the opt-in Paimon PWA for one realm")
     parser.add_argument("--realm", default="personal", help="Realm name (default: personal)")
     parser.add_argument("--port", type=int, help="Loopback port; defaults to PAIMON_API_PORT or 8765")
+    parser.add_argument("--install-autostart", action="store_true",
+                        help="Explicitly register Windows logon autostart for this realm's PWA server.")
+    parser.add_argument("--uninstall-autostart", action="store_true",
+                        help="Remove Windows logon autostart for this realm's PWA server.")
+    parser.add_argument("--autostart-status", action="store_true",
+                        help="Check Windows logon autostart status for this realm's PWA server.")
+    parser.add_argument("--yes", action="store_true",
+                        help="Confirm autostart registration/removal without interactive prompt.")
     args = parser.parse_args(argv)
     realm = str(args.realm).strip().lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", realm):
@@ -48,6 +88,10 @@ def main(argv=None) -> int:
     if not _enabled(settings.get("PAIMON_TOKEN_AUTH_ENABLED"), default=True):
         print("PWA access requires PAIMON_TOKEN_AUTH_ENABLED=true.", file=sys.stderr)
         return 2
+
+    autostart_exit = _handle_autostart_cli(args, root=ROOT, realm=realm, target="pwa")
+    if autostart_exit is not None:
+        return autostart_exit
     port = args.port if args.port is not None else int(settings.get("PAIMON_API_PORT") or 8765)
     if not 1 <= port <= 65535:
         print("Port must be between 1 and 65535.", file=sys.stderr)

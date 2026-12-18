@@ -57,7 +57,12 @@ def build_managed_worker(
         approval_store=approvals,
         ledger=ledger,
     )
-    worker = PaimonWorkerAdapter(orchestrator, ledger, default_allowed_tools=allowed)
+    worker = PaimonWorkerAdapter(
+        orchestrator,
+        ledger,
+        default_allowed_tools=allowed,
+        skills_dir=str(realm_cfg.skills_dir),
+    )
     return ManagedPaimonWorker(
         worker=worker,
         orchestrator=orchestrator,

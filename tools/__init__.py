@@ -23,4 +23,4 @@ def register(name: str, description: str, args: str = "", confirm: bool = False)
 
 
 # Importing the modules registers their tools.
-from . import notes, pc_control, system, web_search  # noqa: E402,F401
+from . import notes, pc_control, reminders, skills, system, web_search, workspace  # noqa: E402,F401

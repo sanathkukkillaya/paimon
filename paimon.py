@@ -135,7 +135,7 @@ def print_banner() -> None:
     """
     print(banner)
     print("Type your message to begin.")
-    print("Commands: /briefing, /voice (speak), /service (wake word), /tray (UI), /tts, /facts, /fact_proposals, /reset, /help, /exit")
+    print("Commands: /briefing, /voice (speak), /service (wake word), /tray (UI), /tts, /facts, /fact_proposals, /skill_proposals, /reminders, /reset, /help, /exit")
     print("-" * 70)
 
 
@@ -158,6 +158,10 @@ def print_help() -> None:
     print("  /reject_fact <id>       - Reject a pending fact proposal.")
     print("  /forget_fact <text>     - Remove a remembered fact.")
     print("  /skills                 - List loaded Phase-8 skills.")
+    print("  /skill_proposals        - Show pending inert candidate skill proposals.")
+    print("  /approve_skill <id>     - Approve and install a pending skill proposal.")
+    print("  /reject_skill <id>      - Reject a pending skill proposal.")
+    print("  /reminders              - List pending realm-local reminders.")
     print("  /reset                  - Clear conversation memory (facts are kept).")
     print("  /exit, /quit            - Terminate the session.")
     print("  /help                   - Display this menu.")
@@ -315,6 +319,14 @@ def parse_args(argv=None):
                         help="Push-to-talk voice input and spoken replies in console mode.")
     parser.add_argument("--fg", "--foreground", action="store_true",
                         help="Keep UI attached to this terminal instead of launching in background.")
+    parser.add_argument("--install-autostart", action="store_true",
+                        help="Explicitly register Windows logon autostart for paimon.pyw.")
+    parser.add_argument("--uninstall-autostart", action="store_true",
+                        help="Remove Windows logon autostart for paimon.pyw.")
+    parser.add_argument("--autostart-status", action="store_true",
+                        help="Check Windows logon autostart status for paimon.pyw.")
+    parser.add_argument("--yes", action="store_true",
+                        help="Confirm autostart registration/removal without interactive prompt.")
     parser.add_argument("--celestia-worker", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
@@ -333,6 +345,34 @@ def main(argv=None) -> int:
 
     if args.celestia_worker:
         return _run_celestia_worker()
+
+    if args.install_autostart or args.uninstall_autostart or args.autostart_status:
+        from pathlib import Path
+        from core.windows_scheduler import autostart_status, install_autostart, uninstall_autostart
+
+        realm_name = "personal"
+        if args.autostart_status:
+            ok, msg = autostart_status(target="tray", realm=realm_name)
+            print(msg)
+            return 0 if ok else 1
+        if args.uninstall_autostart:
+            if not args.yes:
+                reply = input("Remove Windows logon autostart task for paimon.pyw? [y/N] ").strip().lower()
+                if reply != "y":
+                    print("Canceled.")
+                    return 0
+            ok, msg = uninstall_autostart(target="tray", realm=realm_name)
+            print(msg)
+            return 0 if ok else 1
+        if args.install_autostart:
+            if not args.yes:
+                reply = input("Register Windows logon autostart task for paimon.pyw? [y/N] ").strip().lower()
+                if reply != "y":
+                    print("Canceled; Windows startup was not modified.")
+                    return 0
+            ok, msg = install_autostart(Path(PROJECT_ROOT), target="tray", realm=realm_name)
+            print(msg)
+            return 0 if ok else 1
 
     try:
         if args.tray or args.chat:
@@ -474,6 +514,46 @@ def main(argv=None) -> int:
                             extra = f" — {s.description}" if s.description else ""
                             tools = f" [tools: {', '.join(s.tools)}]" if s.tools else ""
                             print(f"  - {s.name}{extra}{tools}")
+                    continue
+                if command == "/skill_proposals":
+                    from core.skill_proposals import SkillProposalStore
+
+                    proposals = SkillProposalStore(memory.dir / "skill_proposals.json").list(status="pending")
+                    if not proposals:
+                        print("PAIMON: No pending skill proposals.")
+                    else:
+                        print("Pending skill proposals:")
+                        for p in proposals:
+                            print(f"  [{p['id']}] {p['name']} — {p['description']}")
+                    continue
+                if command == "/approve_skill" or command.startswith("/approve_skill "):
+                    from core.skill_proposals import SkillProposalStore
+
+                    pid = user_input.split(maxsplit=1)[1].strip() if " " in user_input else ""
+                    if not pid:
+                        print("PAIMON: Usage: /approve_skill <proposal id>")
+                    else:
+                        _, msg, _ = SkillProposalStore(memory.dir / "skill_proposals.json").decide(
+                            pid, approve=True, install=True, reload_skills=True,
+                        )
+                        print(f"PAIMON: {msg}")
+                    continue
+                if command == "/reject_skill" or command.startswith("/reject_skill "):
+                    from core.skill_proposals import SkillProposalStore
+
+                    pid = user_input.split(maxsplit=1)[1].strip() if " " in user_input else ""
+                    if not pid:
+                        print("PAIMON: Usage: /reject_skill <proposal id>")
+                    else:
+                        _, msg, _ = SkillProposalStore(memory.dir / "skill_proposals.json").decide(
+                            pid, approve=False, install=False,
+                        )
+                        print(f"PAIMON: {msg}")
+                    continue
+                if command == "/reminders":
+                    from tools.reminders import list_reminders as _list_reminders
+
+                    print(_list_reminders("pending"))
                     continue
                 if command == "/service":
                     service = WakeWordService(llm=llm, orchestrator=orchestrator, voice=voice, tts=tts)
