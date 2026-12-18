@@ -514,6 +514,12 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(run_due.body["triggered_count"], 1)
         self.assertEqual(run_due.body["triggered"][0]["id"], rid_due)
 
+        # Triggered one-time reminder remains visible in active state until completed or dismissed.
+        state_after_run = api.handle("GET", "/state", headers=self.auth())
+        after_map = {r["id"]: r["status"] for r in state_after_run.body["reminders"]}
+        self.assertEqual(after_map.get(rid_due), "triggered")
+        self.assertEqual(after_map.get(rid_future), "pending")
+
         completed = api.handle("POST", f"/reminders/{rid_due}/complete", headers=self.auth(), body="{}")
         self.assertEqual(completed.status, 200)
         self.assertEqual(completed.body["reminder"]["status"], "completed")

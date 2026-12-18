@@ -553,7 +553,7 @@ def main(argv=None) -> int:
                 if command == "/reminders":
                     from tools.reminders import list_reminders as _list_reminders
 
-                    print(_list_reminders("pending"))
+                    print(_list_reminders("active"))
                     continue
                 if command == "/service":
                     service = WakeWordService(llm=llm, orchestrator=orchestrator, voice=voice, tts=tts)

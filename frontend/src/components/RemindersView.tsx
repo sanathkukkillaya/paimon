@@ -126,9 +126,9 @@ export function RemindersView({
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#79e0c0]">
-                Pending Reminders
+                Active Reminders
               </p>
-              <h2 className="text-lg font-semibold text-[#e3e5ea]">Upcoming &amp; Due</h2>
+              <h2 className="text-lg font-semibold text-[#e3e5ea]">Upcoming, Due &amp; Triggered</h2>
             </div>
             <div className="flex items-center gap-2">
               {dueCount > 0 && <Badge tone="warn">{dueCount} due</Badge>}
@@ -142,7 +142,7 @@ export function RemindersView({
           {reminders.length === 0 ? (
             <Card className="p-5 text-sm text-[#9aa0aa] flex items-center gap-2.5">
               <Bell className="h-4 w-4 shrink-0" />
-              <span>No pending reminders for this realm.</span>
+              <span>No active reminders for this realm.</span>
             </Card>
           ) : (
             <div className="space-y-2.5">
@@ -156,7 +156,11 @@ export function RemindersView({
                       )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {item.due && <Badge tone="warn">Due</Badge>}
+                      {item.status === "triggered" ? (
+                        <Badge tone="warn">Triggered</Badge>
+                      ) : item.due ? (
+                        <Badge tone="warn">Due</Badge>
+                      ) : null}
                       {item.recurrence !== "none" && <Badge tone="accent">{item.recurrence}</Badge>}
                     </div>
                   </div>

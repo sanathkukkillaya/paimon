@@ -14,7 +14,13 @@ from urllib.parse import parse_qs, urlparse
 
 from celestia.approvals import _is_expired
 from celestia.realm import validate_realm_config
-from celestia.reminders import PENDING as REMINDER_PENDING, VALID_STATUSES as REMINDER_STATUSES, ReminderStore, parse_due_at
+from celestia.reminders import (
+    PENDING as REMINDER_PENDING,
+    TRIGGERED as REMINDER_TRIGGERED,
+    VALID_STATUSES as REMINDER_STATUSES,
+    ReminderStore,
+    parse_due_at,
+)
 from celestia.worker import ApprovalResume, WorkerRequest, WorkerResult
 from core import skills as core_skills
 from core.skill_proposals import SkillProposalStore, VALID_PROPOSAL_STATUSES
@@ -78,7 +84,7 @@ class LocalPaimonApi:
                     "proposals": self._fact_proposals_list("pending"),
                     "skill_proposals": self._skill_proposals_list("pending"),
                     "skills": self._skills_list(),
-                    "reminders": self._reminders_list("pending"),
+                    "reminders": self._reminders_list((REMINDER_PENDING, REMINDER_TRIGGERED)),
                     "facts": self._facts_list(),
                     "messages": self._conversation_list(active_session),
                 })
@@ -359,7 +365,7 @@ class LocalPaimonApi:
             ]
         return store.list_installed_skills_metadata(active_skills=active)
 
-    def _reminders_list(self, status_filter: str | None) -> list[dict]:
+    def _reminders_list(self, status_filter: str | tuple[str, ...] | None) -> list[dict]:
         store = self._reminder_store()
         if store is None:
             return []
@@ -527,15 +533,17 @@ class LocalPaimonApi:
 
     def _list_reminders(self, query: dict[str, list[str]]) -> ApiResponse:
         status_values = query.get("status")
-        status_filter: str | None = REMINDER_PENDING
+        status_filter: str | tuple[str, ...] | None = (REMINDER_PENDING, REMINDER_TRIGGERED)
         if status_values:
             raw_status = str(status_values[0] or "").strip().lower()
             if raw_status == "all":
                 status_filter = None
+            elif raw_status == "active":
+                status_filter = (REMINDER_PENDING, REMINDER_TRIGGERED)
             elif raw_status in REMINDER_STATUSES:
                 status_filter = raw_status
             else:
-                raise ValueError(f"status must be one of: {', '.join(REMINDER_STATUSES)}, all")
+                raise ValueError(f"status must be one of: active, {', '.join(REMINDER_STATUSES)}, all")
         items = self._reminders_list(status_filter)
         due_count = sum(1 for item in items if item.get("due"))
         return ApiResponse(200, {"reminders": items, "due_count": due_count})

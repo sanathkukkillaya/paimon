@@ -165,12 +165,13 @@ class ReminderStore:
             source=str(row.get("source", "user")),
         )
 
-    def list(self, status: str | None = None) -> list[Reminder]:
+    def list(self, status: str | tuple[str, ...] | list[str] | set[str] | None = None) -> list[Reminder]:
         with self._lock:
             records = self._load()
         items = [self._to_reminder(row) for row in records]
         if status is not None:
-            items = [item for item in items if item.status == status]
+            allowed = {status} if isinstance(status, str) else set(status)
+            items = [item for item in items if item.status in allowed]
         items.sort(key=lambda r: (r.due_at, r.created_at, r.id))
         return items
 

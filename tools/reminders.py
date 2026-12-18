@@ -43,16 +43,18 @@ def _active_realm() -> str:
 @register(
     "list_reminders",
     "List durable realm-local reminders (read-only).",
-    "status: optional str ('pending', 'triggered', 'completed', 'dismissed', 'all')",
+    "status: optional str ('active', 'pending', 'triggered', 'completed', 'dismissed', 'all')",
 )
-def list_reminders(status: str = "pending") -> str:
-    clean_status = str(status or "pending").strip().lower()
+def list_reminders(status: str = "active") -> str:
+    clean_status = str(status or "active").strip().lower()
     if clean_status == "all":
         status_filter = None
+    elif clean_status == "active":
+        status_filter = (PENDING, TRIGGERED)
     elif clean_status in VALID_STATUSES:
         status_filter = clean_status
     else:
-        return f"Error: status must be one of: {', '.join(VALID_STATUSES)}, all."
+        return f"Error: status must be one of: active, {', '.join(VALID_STATUSES)}, all."
 
     store = get_reminder_store()
     items = store.list(status=status_filter)

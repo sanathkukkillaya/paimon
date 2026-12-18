@@ -26,7 +26,7 @@ def daily_briefing() -> str:
         "BRIEFING\n"
         f"- Time: {current_time()}\n"
         f"- System: {get_system_status()}\n"
-        f"- Reminders:\n{list_reminders('pending')}\n"
+        f"- Reminders:\n{list_reminders('active')}\n"
         f"- Remembered facts:\n{recall_facts()}"
     )
 
