@@ -199,8 +199,17 @@ class LocalPaimonApi:
             ledger = getattr(getattr(self.worker, "orchestrator", None), "ledger", None)
         if ledger is None:
             return {}
-        data = ledger._load()
         mapping: dict[str, str | None] = {}
+        if hasattr(ledger, "list_events_by_type"):
+            for event in ledger.list_events_by_type("worker.input"):
+                tid = str(event.task_id or "").strip()
+                if not tid or tid in mapping:
+                    continue
+                payload = event.payload or {}
+                sid = str(payload.get("session_id") or "").strip() or None
+                mapping[tid] = sid
+            return mapping
+        data = ledger._load()
         for event in data.get("events", []):
             if event.get("type") != "worker.input":
                 continue

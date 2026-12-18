@@ -91,8 +91,8 @@ These are ordered by daily-driver impact once Track A is committed:
    - Coordinator routing tasks to personal vs office workers while gating office-to-personal transfers with explicit creator approval.
 5. **Stable phone transport & per-device revocable tokens** (`[ ]` Pending)
    - Replace ephemeral `trycloudflare.com` quick tunnels with named Cloudflare tunnel or Tailscale Serve, and replace single shared `PAIMON_API_TOKEN` with revocable per-device tokens.
-6. **SQLite ledger upgrade** (`[ ]` Pending)
-   - Replace JSON `celestia-ledger.json` / `approvals.json` with SQLite WAL before concurrent task/approval traffic grows.
+6. **SQLite ledger upgrade** (`[x]` Completed)
+   - Upgraded `celestia/ledger.py` (`FileLedger` / `SqliteLedger`) and `celestia/approvals.py` (`FileApprovalStore` / `SqliteApprovalStore`) to SQLite in WAL mode (`PRAGMA journal_mode=WAL`, `busy_timeout`, `BEGIN IMMEDIATE` atomic transactions) with one-time migration from legacy `celestia-ledger.json` / `approvals.json`, atomic double-consume/decision guards, and per-operation connection closing for clean Windows teardown. Updated `core/realm_launcher.py` to default to `celestia-ledger.db` / `approvals.db`, `core/local_api.py` to query `list_events_by_type`, and `scripts/lifecycle_check.py` to read `.db` approval stores; covered by `tests/test_sqlite_ledger.py`.
 
 ---
 
