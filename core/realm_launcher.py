@@ -9,8 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from celestia.realm import RealmConfig, RealmLink, parse_realm_links, validate_realm_config, validate_realm_configs
-from celestia.tokens import FileTokenStore
+from celestia.realm import (
+    RealmConfig,
+    RealmLink,
+    parse_allowed_origins,
+    parse_realm_links,
+    validate_realm_config,
+    validate_realm_configs,
+)
+from celestia.tokens import FilePairingCodeStore, FileTokenStore
 from core.local_api import LocalPaimonApi
 from core.managed_worker import ManagedPaimonWorker, build_managed_worker
 
@@ -45,6 +52,7 @@ def build_realm_host_config(
     realm_color: str | None = None,
     realm_links: Iterable[RealmLink] = (),
     realm_notice: str = "",
+    allowed_origins: Iterable[str] | str | None = (),
     allow_empty_bootstrap_token: bool = False,
 ) -> RealmHostConfig:
     root = Path(root)
@@ -56,6 +64,10 @@ def build_realm_host_config(
         links = parse_realm_links(realm_links)
     else:
         links = tuple(realm_links)
+    if isinstance(allowed_origins, str) or allowed_origins is None:
+        origins = parse_allowed_origins(allowed_origins)
+    else:
+        origins = tuple(str(o).strip().rstrip("/") for o in allowed_origins if str(o).strip())
     realm = RealmConfig(
         name=name,
         env_file=root / f".env.{name}",
@@ -70,6 +82,7 @@ def build_realm_host_config(
         color=optional_text(realm_color),
         links=links,
         notice=str(realm_notice or "").strip(),
+        allowed_origins=origins,
     )
     validate_realm_config(realm)
     token = str(api_token or "").strip()
@@ -94,6 +107,10 @@ def _tokens_path(config: RealmHostConfig) -> Path:
     if config.tokens_path is not None:
         return Path(config.tokens_path)
     return Path(config.realm.data_dir) / "tokens.json"
+
+
+def _pairing_codes_path(config: RealmHostConfig) -> Path:
+    return _tokens_path(config).with_name("pairing_codes.json")
 
 
 def validate_realm_hosts(configs: Iterable[RealmHostConfig]) -> list[RealmHostConfig]:
@@ -122,6 +139,7 @@ def build_local_realm_api(config: RealmHostConfig, llm=None) -> LocalPaimonApi:
         token=config.api_token,
         realm_config=config.realm,
         token_store=FileTokenStore(_tokens_path(config)),
+        pairing_store=FilePairingCodeStore(_pairing_codes_path(config)),
     )
 
 
@@ -140,4 +158,5 @@ def build_subprocess_realm_api(config: RealmHostConfig, **options) -> LocalPaimo
         token=config.api_token,
         realm_config=config.realm,
         token_store=FileTokenStore(_tokens_path(config)),
+        pairing_store=FilePairingCodeStore(_pairing_codes_path(config)),
     )

@@ -536,6 +536,110 @@ class LocalApiTests(unittest.TestCase):
         )
         self.assertEqual(bad.status, 400)
 
+    def test_public_info_and_pairing_and_devices_routes(self):
+        from celestia.tokens import FilePairingCodeStore, FileTokenStore, PAIRING_CODE_PREFIX, TOKEN_PREFIX
+
+        managed = build_managed_worker(
+            memory_dir=self.root / "memory",
+            ledger_path=self.root / "ledger.json",
+            approvals_path=self.root / "approvals.json",
+            llm=FakeLLM([final("unused")]),
+        )
+        token_store = FileTokenStore(self.root / "tokens.json")
+        pairing_store = FilePairingCodeStore(self.root / "pairing_codes.json")
+        realm_cfg = RealmConfig(
+            name="personal",
+            realm_id="realm-personal-01",
+            label="Personal",
+            color="#1f5fbf",
+            notice="Home realm",
+        )
+        api = LocalPaimonApi(
+            managed.worker,
+            token="secret",
+            realm_config=realm_cfg,
+            token_store=token_store,
+            pairing_store=pairing_store,
+        )
+
+        # GET /info is unauthenticated and returns realm_id + pairing_modes
+        info = api.handle("GET", "/info", headers={})
+        self.assertEqual(info.status, 200)
+        self.assertEqual(info.body["realm_id"], "realm-personal-01")
+        self.assertEqual(info.body["realm"], "personal")
+        self.assertEqual(info.body["label"], "Personal")
+        self.assertEqual(info.body["pairing_modes"], ["bootstrap", "code"])
+
+        # POST /pair rejects bad credentials cleanly
+        bad_pair = api.handle(
+            "POST",
+            "/pair",
+            headers={},
+            body=json.dumps({"bootstrap_token": "wrong", "label": "Phone"}),
+        )
+        self.assertEqual(bad_pair.status, 401)
+
+        # POST /pair with bootstrap_token issues a device token
+        boot_pair = api.handle(
+            "POST",
+            "/pair",
+            headers={},
+            body=json.dumps({"bootstrap_token": "secret", "label": "Browser A", "expiry_days": 30}),
+        )
+        self.assertEqual(boot_pair.status, 200)
+        self.assertTrue(boot_pair.body["ok"])
+        self.assertTrue(boot_pair.body["token"].startswith(TOKEN_PREFIX))
+        self.assertEqual(boot_pair.body["realm_id"], "realm-personal-01")
+        tok_a = boot_pair.body["token"]
+        dev_a_id = boot_pair.body["device"]["id"]
+
+        # POST /pair-codes creates a single-use code; POST /pair consumes it once
+        code_resp = api.handle(
+            "POST",
+            "/pair-codes",
+            headers={"Authorization": f"Bearer {tok_a}"},
+            body=json.dumps({"label": "Phone B", "ttl_seconds": 300, "expiry_days": 14}),
+        )
+        self.assertEqual(code_resp.status, 200)
+        code = code_resp.body["code"]
+        self.assertTrue(code.startswith(PAIRING_CODE_PREFIX))
+
+        code_pair = api.handle(
+            "POST",
+            "/pair",
+            headers={},
+            body=json.dumps({"code": code, "label": "Pixel 9"}),
+        )
+        self.assertEqual(code_pair.status, 200)
+        self.assertEqual(code_pair.body["device"]["label"], "Pixel 9")
+        tok_b = code_pair.body["token"]
+        dev_b_id = code_pair.body["device"]["id"]
+
+        # Replaying the consumed one-time code fails closed
+        replay = api.handle(
+            "POST",
+            "/pair",
+            headers={},
+            body=json.dumps({"code": code, "label": "Attacker"}),
+        )
+        self.assertEqual(replay.status, 401)
+
+        # GET /devices lists both devices and DELETE /devices/:id revokes one
+        devices = api.handle("GET", "/devices", headers={"Authorization": f"Bearer {tok_b}"})
+        self.assertEqual(devices.status, 200)
+        self.assertEqual(devices.body["current_token_id"], dev_b_id)
+        self.assertEqual(len(devices.body["devices"]), 2)
+
+        deleted = api.handle(
+            "DELETE",
+            f"/devices/{dev_a_id}",
+            headers={"Authorization": f"Bearer {tok_b}"},
+        )
+        self.assertEqual(deleted.status, 200)
+        self.assertTrue(deleted.body["device"]["revoked"])
+        self.assertEqual(api.handle("GET", "/realm", headers={"Authorization": f"Bearer {tok_a}"}).status, 401)
+        self.assertEqual(api.handle("GET", "/realm", headers={"Authorization": f"Bearer {tok_b}"}).status, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

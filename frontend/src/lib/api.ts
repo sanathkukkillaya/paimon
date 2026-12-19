@@ -90,13 +90,59 @@ export class ApiError extends Error {
   }
 }
 
+export function normalizeRealmUrl(raw: string): string {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`.replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+export function buildRealmApiUrl(baseUrl: string, path: string): string {
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  const cleanBase = normalizeRealmUrl(baseUrl);
+  if (!cleanBase) return `/api${cleanPath}`;
+  if (typeof window !== "undefined" && cleanBase === window.location.origin) {
+    return `/api${cleanPath}`;
+  }
+  return `${cleanBase}/api${cleanPath}`;
+}
+
+export async function publicApiRequest<T>(
+  baseUrl: string,
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const response = await fetch(buildRealmApiUrl(baseUrl, path), {
+    ...options,
+    headers: {
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...(options.headers || {}),
+    },
+    cache: "no-store",
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new ApiError(
+      typeof data.error === "string" && data.error ? data.error : `Request failed (${response.status})`,
+      response.status,
+    );
+  }
+  return data as T;
+}
+
 export async function apiRequest<T>(
   path: string,
   token: string,
   options: RequestInit = {},
   onUnauthorized?: () => void,
+  baseUrl = "",
 ): Promise<T> {
-  const response = await fetch(`/api${path}`, {
+  const response = await fetch(buildRealmApiUrl(baseUrl, path), {
     ...options,
     headers: {
       Authorization: `Bearer ${token}`,

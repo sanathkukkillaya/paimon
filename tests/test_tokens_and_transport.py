@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from celestia.realm import RealmConfig  # noqa: E402
-from celestia.tokens import FileTokenStore, TOKEN_PREFIX  # noqa: E402
+from celestia.realm import RealmConfig, RealmValidationError, parse_allowed_origins  # noqa: E402
+from celestia.tokens import FilePairingCodeStore, FileTokenStore, PAIRING_CODE_PREFIX, TOKEN_PREFIX  # noqa: E402
 from celestia.transport import (  # noqa: E402
     CloudflareNamedTunnelConfig,
     TailscaleServeConfig,
@@ -427,6 +427,39 @@ class StableTransportValidationTests(unittest.TestCase):
                 },
                 require_stable_links=True,
             )
+
+    def test_pairing_code_store_and_allowed_origins_validation(self):
+        pair_store = FilePairingCodeStore(self.root / "pairing_codes.json")
+        issued = pair_store.create("Phone B", ttl_seconds=120, expiry_days=30)
+        self.assertTrue(issued.code.startswith(PAIRING_CODE_PREFIX))
+        raw_disk = pair_store.path.read_text(encoding="utf-8")
+        self.assertNotIn(issued.code, raw_disk)
+
+        consumed = pair_store.consume(issued.code)
+        self.assertIsNotNone(consumed)
+        self.assertEqual(consumed.label, "Phone B")
+        self.assertIsNone(pair_store.consume(issued.code))
+
+        # Allowed origins accept https and loopback http, reject wildcard and plain http remote
+        origins = parse_allowed_origins("https://shell.example.com/app, http://127.0.0.1:5173")
+        self.assertEqual(origins, ("https://shell.example.com", "http://127.0.0.1:5173"))
+        with self.assertRaises(RealmValidationError):
+            parse_allowed_origins("*")
+        with self.assertRaises(RealmValidationError):
+            parse_allowed_origins("http://remote.example.com")
+
+        # CLI tokens pair-code works offline
+        from io import StringIO
+        out = StringIO()
+        with patch("sys.stdout", out):
+            rc = pwa_server.main([
+                "tokens", "pair-code", "--realm", "personal", "--label", "Phone QR",
+                "--ttl-seconds", "180", "--root", str(self.root), "--json",
+            ])
+        self.assertEqual(rc, 0)
+        cli_pair = json.loads(out.getvalue())
+        self.assertTrue(cli_pair["code"].startswith(PAIRING_CODE_PREFIX))
+        self.assertEqual(cli_pair["pairing"]["label"], "Phone QR")
 
 
 if __name__ == "__main__":

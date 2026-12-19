@@ -1,16 +1,17 @@
 import * as React from "react";
-import { Menu, PanelRightClose, PanelRightOpen, X } from "lucide-react";
+import { Link2, Menu, PanelRightClose, PanelRightOpen, WifiOff, X } from "lucide-react";
 import type { A2uiAction } from "@/a2ui/types";
 import { A2uiSurfaceRenderer } from "@/a2ui/SurfaceRenderer";
 import { approvalToA2uiSurface, factProposalToA2uiSurface, skillProposalToA2uiSurface } from "@/a2ui/adapters";
 import { ActivityView } from "@/components/ActivityView";
 import { ChatView, PendingStatusPill } from "@/components/ChatView";
 import { DevicesView } from "@/components/DevicesView";
-import { LoginScreen } from "@/components/LoginScreen";
 import { MemoryView } from "@/components/MemoryView";
+import { PairRealmView, type PairSubmitPayload } from "@/components/PairRealmView";
 import { RemindersView } from "@/components/RemindersView";
 import { Sidebar, type NavTab } from "@/components/Sidebar";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   ApiError,
   apiRequest,
@@ -18,20 +19,46 @@ import {
   contrastColor,
   formatProgress,
   newId,
-  persistToken,
+  normalizeRealmUrl,
+  publicApiRequest,
   readStoredToken,
 } from "@/lib/api";
+import {
+  clearStoredRealms,
+  getStoredActiveRealmId,
+  listStoredRealms,
+  removeStoredRealm,
+  saveStoredRealm,
+  setStoredActiveRealmId,
+} from "@/lib/realmStore";
 import type {
   DeviceTokenInfo,
   DeviceTokensResponse,
   IssuedDeviceTokenResponse,
   PaimonState,
+  PairCodeResponse,
+  PairRealmResponse,
+  PublicRealmInfo,
   RealmInfo,
   RevokedDeviceTokenResponse,
+  StoredRealmProfile,
   TaskEvent,
 } from "@/lib/types";
 
 const ACTIVE_SESSION_STORAGE_KEY = "paimon-active-session";
+
+const EMPTY_STATE: PaimonState = {
+  active_session: null,
+  sessions: [],
+  tasks: [],
+  approvals: [],
+  proposals: [],
+  skill_proposals: [],
+  skills: [],
+  reminders: [],
+  facts: [],
+  messages: [],
+};
 
 interface PendingSubmission {
   sessionId: string;
@@ -39,45 +66,53 @@ interface PendingSubmission {
   prompt: string;
 }
 
-export function App() {
-  const initialStored = React.useMemo(() => readStoredToken(), []);
-  const [token, setToken] = React.useState(initialStored.token);
-  const [authenticated, setAuthenticated] = React.useState(false);
-  const [connecting, setConnecting] = React.useState(Boolean(initialStored.token));
-  const [loginError, setLoginError] = React.useState("");
+function readRealmSessionId(realmId: string | null): string | null {
+  if (!realmId) return null;
+  try {
+    return sessionStorage.getItem(`${ACTIVE_SESSION_STORAGE_KEY}:${realmId}`) || null;
+  } catch {
+    return null;
+  }
+}
 
+function writeRealmSessionId(realmId: string | null, sid: string | null): void {
+  if (!realmId) return;
+  try {
+    if (sid) sessionStorage.setItem(`${ACTIVE_SESSION_STORAGE_KEY}:${realmId}`, sid);
+    else sessionStorage.removeItem(`${ACTIVE_SESSION_STORAGE_KEY}:${realmId}`);
+  } catch {
+    // ignore
+  }
+}
+
+export function App() {
+  const [booting, setBooting] = React.useState(true);
+  const [realms, setRealms] = React.useState<StoredRealmProfile[]>([]);
+  const [activeRealmId, setActiveRealmId] = React.useState<string | null>(null);
   const [realm, setRealm] = React.useState<RealmInfo | null>(null);
-  const [state, setState] = React.useState<PaimonState>({
-    active_session: null,
-    sessions: [],
-    tasks: [],
-    approvals: [],
-    proposals: [],
-    skill_proposals: [],
-    skills: [],
-    reminders: [],
-    facts: [],
-    messages: [],
-  });
-  const [activeSessionId, setActiveSessionId] = React.useState<string | null>(() => {
-    try {
-      return sessionStorage.getItem(ACTIVE_SESSION_STORAGE_KEY) || null;
-    } catch {
-      return null;
-    }
-  });
+
+  const [pairModalOpen, setPairModalOpen] = React.useState(false);
+  const [pairSuggestedUrl, setPairSuggestedUrl] = React.useState("");
+  const [editingRealm, setEditingRealm] = React.useState<StoredRealmProfile | null>(null);
+  const [pairBusy, setPairBusy] = React.useState(false);
+  const [pairError, setPairError] = React.useState("");
+
+  const [state, setState] = React.useState<PaimonState>(EMPTY_STATE);
+  const [activeSessionId, setActiveSessionId] = React.useState<string | null>(null);
   const [activeTab, setActiveTab] = React.useState<NavTab>("chat");
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
   const [inspectorOpen, setInspectorOpen] = React.useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1280 : true,
   );
   const [connected, setConnected] = React.useState(false);
+  const [connectionHint, setConnectionHint] = React.useState("");
 
   const [actionBusy, setActionBusy] = React.useState(false);
   const [globalError, setGlobalError] = React.useState("");
   const [sessionErrors, setSessionErrors] = React.useState<Record<string, string>>({});
   const [pendingSubmissions, setPendingSubmissions] = React.useState<Record<string, PendingSubmission>>({});
   const [taskProgress, setTaskProgress] = React.useState<Map<string, string>>(new Map());
+
   const [deviceTokens, setDeviceTokens] = React.useState<DeviceTokenInfo[]>([]);
   const [authKind, setAuthKind] = React.useState<string>("bootstrap");
   const [currentTokenId, setCurrentTokenId] = React.useState<string | null>(null);
@@ -85,7 +120,17 @@ export function App() {
   const [devicesBusy, setDevicesBusy] = React.useState(false);
   const [devicesError, setDevicesError] = React.useState("");
   const [issuedDeviceToken, setIssuedDeviceToken] = React.useState<IssuedDeviceTokenResponse | null>(null);
+  const [pairCodeResult, setPairCodeResult] = React.useState<PairCodeResponse | null>(null);
 
+  const activeRealm = React.useMemo(
+    () => realms.find((item) => item.realmId === activeRealmId) || null,
+    [realms, activeRealmId],
+  );
+  const token = activeRealm?.token || "";
+  const activeRealmUrl = activeRealm?.url || "";
+
+  const activeRealmRef = React.useRef<StoredRealmProfile | null>(activeRealm);
+  activeRealmRef.current = activeRealm;
   const activeSessionRef = React.useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
   const pendingRef = React.useRef(pendingSubmissions);
@@ -107,45 +152,50 @@ export function App() {
     });
   }, []);
 
-  const lock = React.useCallback((message = "") => {
-    clearStoredTokens();
-    setToken("");
-    setAuthenticated(false);
-    setConnected(false);
-    setConnecting(false);
-    setPendingSubmissions({});
-    setSessionErrors({});
-    setGlobalError("");
-    setDeviceTokens([]);
-    setCurrentTokenId(null);
-    setIssuedDeviceToken(null);
-    setDevicesError("");
-    setLoginError(message);
+  const applyRealmTheme = React.useCallback((label: string, color?: string) => {
+    document.title = label ? `Paimon · ${label}` : "Paimon";
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta && color) meta.setAttribute("content", color);
   }, []);
 
-  const handleUnauthorized = React.useCallback(() => {
-    lock("Access token expired or invalid. Enter it again.");
-  }, [lock]);
+  const handleRealmUnauthorized = React.useCallback((targetRealm?: StoredRealmProfile | null) => {
+    const profile = targetRealm ?? activeRealmRef.current;
+    setConnected(false);
+    if (profile) {
+      setEditingRealm(profile);
+      setPairSuggestedUrl(profile.url);
+      setPairError(
+        `Authentication for ${profile.label || profile.name} was rejected or revoked. Re-pair or enter a fresh pairing code.`,
+      );
+      setPairModalOpen(true);
+    } else {
+      setPairError("Authentication expired or invalid. Pair again to continue.");
+    }
+  }, []);
 
   const selectSession = React.useCallback((sid: string | null) => {
     setActiveSessionId(sid);
     activeSessionRef.current = sid;
-    try {
-      if (sid) sessionStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, sid);
-      else sessionStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    writeRealmSessionId(activeRealmRef.current?.realmId ?? null, sid);
   }, []);
 
   const refreshState = React.useCallback(
-    async (explicitSessionId?: string | null, authToken?: string) => {
-      const tok = authToken ?? token;
-      if (!tok) return;
+    async (explicitSessionId?: string | null, overrideRealm?: StoredRealmProfile | null) => {
+      const target = overrideRealm ?? activeRealmRef.current;
+      if (!target || !target.token) return;
+      const targetRealmId = target.realmId;
       const requestedSid = explicitSessionId !== undefined ? explicitSessionId : activeSessionRef.current;
       const query = requestedSid ? `?session_id=${encodeURIComponent(requestedSid)}` : "";
       try {
-        const next = await apiRequest<PaimonState>(`/state${query}`, tok, {}, handleUnauthorized);
+        const next = await apiRequest<PaimonState>(
+          `/state${query}`,
+          target.token,
+          {},
+          () => handleRealmUnauthorized(target),
+          target.url,
+        );
+        if (activeRealmRef.current?.realmId !== targetRealmId) return;
+
         const currentSid = activeSessionRef.current;
         const staleMessages = requestedSid !== null && currentSid !== null && requestedSid !== currentSid;
 
@@ -163,7 +213,6 @@ export function App() {
           next.sessions.length > 0 &&
           !pendingRef.current[requestedSid]
         ) {
-          // If the currently viewed session was deleted elsewhere, jump to latest.
           selectSession(next.sessions[0].id);
         }
 
@@ -174,9 +223,10 @@ export function App() {
               try {
                 const ev = await apiRequest<{ events: TaskEvent[] }>(
                   `/tasks/${encodeURIComponent(task.task_id)}/events`,
-                  tok,
+                  target.token,
                   {},
-                  handleUnauthorized,
+                  () => handleRealmUnauthorized(target),
+                  target.url,
                 );
                 return [task.task_id, formatProgress(ev.events, task.created_at).message] as const;
               } catch {
@@ -184,80 +234,219 @@ export function App() {
               }
             }),
           );
-          setTaskProgress(new Map(entries));
+          if (activeRealmRef.current?.realmId === targetRealmId) {
+            setTaskProgress(new Map(entries));
+          }
         } else {
           setTaskProgress(new Map());
         }
         setConnected(true);
+        setConnectionHint("");
       } catch (err) {
+        if (activeRealmRef.current?.realmId !== targetRealmId) return;
         if (err instanceof ApiError && err.status === 401) return;
         setConnected(false);
+        setConnectionHint(
+          err instanceof Error
+            ? `Cannot reach ${target.label || target.name} (${target.url}): ${err.message}`
+            : `Cannot reach ${target.label || target.name}`,
+        );
       }
     },
-    [token, handleUnauthorized, selectSession],
+    [handleRealmUnauthorized, selectSession],
   );
 
   const refreshDevices = React.useCallback(
-    async (authToken?: string) => {
-      const tok = authToken ?? token;
-      if (!tok) return;
+    async (overrideRealm?: StoredRealmProfile | null) => {
+      const target = overrideRealm ?? activeRealmRef.current;
+      if (!target || !target.token) return;
+      const targetRealmId = target.realmId;
       setDevicesLoading(true);
       try {
-        const res = await apiRequest<DeviceTokensResponse>("/tokens", tok, {}, handleUnauthorized);
+        const res = await apiRequest<DeviceTokensResponse>(
+          "/devices",
+          target.token,
+          {},
+          () => handleRealmUnauthorized(target),
+          target.url,
+        );
+        if (activeRealmRef.current?.realmId !== targetRealmId) return;
         setDeviceTokens(res.tokens || []);
         setAuthKind(res.auth_kind || "bootstrap");
         setCurrentTokenId(res.current_token_id ?? null);
         setDevicesError("");
       } catch (err) {
+        if (activeRealmRef.current?.realmId !== targetRealmId) return;
         if (err instanceof ApiError && err.status === 401) return;
         setDevicesError(err instanceof Error ? err.message : "Could not load device tokens");
       } finally {
-        setDevicesLoading(false);
+        if (activeRealmRef.current?.realmId === targetRealmId) {
+          setDevicesLoading(false);
+        }
       }
     },
-    [token, handleUnauthorized],
+    [handleRealmUnauthorized],
   );
 
-  const connect = React.useCallback(
-    async (candidateToken: string, remember: boolean, preserveExpiry = false) => {
-      setConnecting(true);
-      setLoginError("");
+  const connectRealm = React.useCallback(
+    async (profile: StoredRealmProfile) => {
+      setActiveRealmId(profile.realmId);
+      setStoredActiveRealmId(profile.realmId);
+      activeRealmRef.current = profile;
+
+      const restoredSid = readRealmSessionId(profile.realmId);
+      setActiveSessionId(restoredSid);
+      activeSessionRef.current = restoredSid;
+
+      setState(EMPTY_STATE);
+      setPendingSubmissions({});
+      setSessionErrors({});
+      setGlobalError("");
+      setTaskProgress(new Map());
+      setDeviceTokens([]);
+      setCurrentTokenId(profile.deviceId ?? null);
+      setIssuedDeviceToken(null);
+      setPairCodeResult(null);
+      setDevicesError("");
+      setConnectionHint("");
+
+      setRealm({
+        realm_id: profile.realmId,
+        realm: profile.name,
+        label: profile.label,
+        color: profile.color,
+        links: [],
+        notice: profile.notice,
+      });
+      applyRealmTheme(profile.label || profile.name, profile.color);
+
       try {
-        const info = await apiRequest<RealmInfo>("/realm", candidateToken);
-        persistToken(candidateToken, remember, preserveExpiry);
-        setToken(candidateToken);
+        const info = await apiRequest<RealmInfo>(
+          "/realm",
+          profile.token,
+          {},
+          () => handleRealmUnauthorized(profile),
+          profile.url,
+        );
+        if (activeRealmRef.current?.realmId !== profile.realmId) return;
         setRealm(info);
-        setAuthenticated(true);
-        const label = info.label || info.realm;
-        document.title = `Paimon · ${label}`;
-        const meta = document.querySelector('meta[name="theme-color"]');
-        if (meta && info.color) meta.setAttribute("content", info.color);
-        await refreshState(activeSessionRef.current, candidateToken);
-        await refreshDevices(candidateToken);
+        applyRealmTheme(info.label || info.realm, info.color);
+
+        const updatedProfile: StoredRealmProfile = {
+          ...profile,
+          name: info.realm || profile.name,
+          label: info.label || info.realm || profile.label,
+          color: info.color || profile.color,
+          notice: info.notice ?? profile.notice,
+          updatedAt: new Date().toISOString(),
+        };
+        if (
+          updatedProfile.label !== profile.label ||
+          updatedProfile.color !== profile.color ||
+          updatedProfile.notice !== profile.notice
+        ) {
+          await saveStoredRealm(updatedProfile);
+          setRealms((prev) =>
+            prev.map((item) => (item.realmId === updatedProfile.realmId ? updatedProfile : item)),
+          );
+          activeRealmRef.current = updatedProfile;
+        }
+
+        await Promise.all([
+          refreshState(restoredSid, updatedProfile),
+          refreshDevices(updatedProfile),
+        ]);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Could not connect";
-        lock(msg);
-      } finally {
-        setConnecting(false);
+        if (activeRealmRef.current?.realmId !== profile.realmId) return;
+        if (err instanceof ApiError && err.status === 401) return;
+        setConnected(false);
+        setConnectionHint(
+          err instanceof Error
+            ? `Cannot reach ${profile.label || profile.name} (${profile.url}): ${err.message}`
+            : `Cannot reach ${profile.label || profile.name}`,
+        );
       }
     },
-    [lock, refreshState, refreshDevices],
+    [applyRealmTheme, handleRealmUnauthorized, refreshDevices, refreshState],
   );
 
   React.useEffect(() => {
-    if (initialStored.token) {
-      connect(initialStored.token, initialStored.remembered, initialStored.preserveExpiry);
-    }
+    let cancelled = false;
+    const bootstrap = async () => {
+      try {
+        const stored = await listStoredRealms();
+        if (cancelled) return;
+
+        if (stored.length > 0) {
+          setRealms(stored);
+          const preferredId = getStoredActiveRealmId();
+          const target = stored.find((r) => r.realmId === preferredId) || stored[0];
+          await connectRealm(target);
+          return;
+        }
+
+        // Backwards-compatible migration from single-origin token storage if present
+        const legacy = readStoredToken();
+        if (legacy.token && typeof window !== "undefined" && window.location.protocol !== "file:") {
+          const originUrl = normalizeRealmUrl(window.location.origin);
+          if (originUrl) {
+            try {
+              const [realmMeta, publicMeta] = await Promise.all([
+                apiRequest<RealmInfo>("/realm", legacy.token, {}, undefined, originUrl),
+                publicApiRequest<PublicRealmInfo>(originUrl, "/info").catch(() => null),
+              ]);
+              if (cancelled) return;
+              const now = new Date().toISOString();
+              const migrated: StoredRealmProfile = {
+                realmId: publicMeta?.realm_id || realmMeta.realm_id || realmMeta.realm,
+                name: realmMeta.realm,
+                label: realmMeta.label || realmMeta.realm,
+                color: realmMeta.color || "#1f5fbf",
+                url: originUrl,
+                token: legacy.token,
+                notice: realmMeta.notice || "",
+                addedAt: now,
+                updatedAt: now,
+              };
+              await saveStoredRealm(migrated);
+              if (cancelled) return;
+              setRealms([migrated]);
+              await connectRealm(migrated);
+              return;
+            } catch {
+              clearStoredTokens();
+            }
+          }
+        }
+
+        // Option B hint: if the shell is served by a realm origin, pre-fill its URL
+        if (typeof window !== "undefined" && window.location.protocol !== "file:") {
+          const originUrl = normalizeRealmUrl(window.location.origin);
+          if (originUrl) {
+            const probe = await publicApiRequest<PublicRealmInfo>(originUrl, "/info").catch(() => null);
+            if (!cancelled && probe) {
+              setPairSuggestedUrl(originUrl);
+            }
+          }
+        }
+      } finally {
+        if (!cancelled) setBooting(false);
+      }
+    };
+    void bootstrap();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   React.useEffect(() => {
-    if (!authenticated || !token) return;
+    if (!activeRealm || !activeRealm.token) return;
     const timer = window.setInterval(() => {
-      refreshState();
+      void refreshState();
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [authenticated, token, refreshState]);
+  }, [activeRealm, refreshState]);
 
   React.useEffect(() => {
     if (typeof window !== "undefined" && window.isSecureContext && "serviceWorker" in navigator) {
@@ -265,8 +454,191 @@ export function App() {
     }
   }, []);
 
+  const handleSelectRealm = React.useCallback(
+    (realmId: string) => {
+      if (realmId === activeRealmRef.current?.realmId) return;
+      const target = realms.find((r) => r.realmId === realmId);
+      if (!target) return;
+      setPairModalOpen(false);
+      setEditingRealm(null);
+      setPairError("");
+      void connectRealm(target);
+    },
+    [connectRealm, realms],
+  );
+
+  const handleSubmitPair = async (payload: PairSubmitPayload) => {
+    const cleanUrl = normalizeRealmUrl(payload.url);
+    if (!cleanUrl) {
+      throw new Error("Enter a valid https:// or loopback http:// realm URL.");
+    }
+    setPairBusy(true);
+    setPairError("");
+    try {
+      const now = new Date().toISOString();
+      let profile: StoredRealmProfile;
+
+      if (payload.mode === "token") {
+        const [realmMeta, publicMeta, devicesMeta] = await Promise.all([
+          apiRequest<RealmInfo>("/realm", payload.credential, {}, undefined, cleanUrl),
+          publicApiRequest<PublicRealmInfo>(cleanUrl, "/info").catch(() => null),
+          apiRequest<DeviceTokensResponse>("/devices", payload.credential, {}, undefined, cleanUrl).catch(() => null),
+        ]);
+        const realmId = publicMeta?.realm_id || realmMeta.realm_id || realmMeta.realm;
+        if (payload.existingRealm && payload.existingRealm.realmId !== realmId) {
+          throw new Error(
+            `That URL belongs to '${realmMeta.label || realmMeta.realm}' (${realmId}), not '${payload.existingRealm.label}'. Pair it as a new realm instead.`,
+          );
+        }
+        const existing = realms.find((r) => r.realmId === realmId) || payload.existingRealm;
+        profile = {
+          realmId,
+          name: realmMeta.realm,
+          label: realmMeta.label || realmMeta.realm,
+          color: realmMeta.color || "#1f5fbf",
+          url: cleanUrl,
+          token: payload.credential,
+          notice: realmMeta.notice || "",
+          deviceId: devicesMeta?.current_token_id ?? existing?.deviceId ?? null,
+          addedAt: existing?.addedAt || now,
+          updatedAt: now,
+        };
+      } else {
+        const body: Record<string, unknown> = {
+          label: payload.label,
+          expiry_days: 90,
+        };
+        if (payload.credential.startsWith("pair_")) {
+          body.code = payload.credential;
+        } else {
+          body.bootstrap_token = payload.credential;
+          body.code = payload.credential;
+        }
+        const paired = await publicApiRequest<PairRealmResponse>(cleanUrl, "/pair", {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        const realmId = paired.realm_id || paired.realm;
+        if (payload.existingRealm && payload.existingRealm.realmId !== realmId) {
+          throw new Error(
+            `That URL belongs to '${paired.label || paired.realm}' (${realmId}), not '${payload.existingRealm.label}'. Pair it as a new realm instead.`,
+          );
+        }
+        const existing = realms.find((r) => r.realmId === realmId) || payload.existingRealm;
+        profile = {
+          realmId,
+          name: paired.realm,
+          label: paired.label || paired.realm,
+          color: paired.color || "#1f5fbf",
+          url: cleanUrl,
+          token: paired.token,
+          notice: paired.notice || "",
+          deviceId: paired.device?.id ?? null,
+          addedAt: existing?.addedAt || now,
+          updatedAt: now,
+        };
+      }
+
+      await saveStoredRealm(profile);
+      const nextRealms = await listStoredRealms();
+      setRealms(nextRealms);
+      setPairModalOpen(false);
+      setEditingRealm(null);
+      setPairSuggestedUrl("");
+      setPairError("");
+      await connectRealm(profile);
+    } finally {
+      setPairBusy(false);
+    }
+  };
+
+  const handleTryReuseToken = async (targetRealm: StoredRealmProfile, newUrl: string): Promise<boolean> => {
+    const cleanUrl = normalizeRealmUrl(newUrl);
+    if (!cleanUrl || !targetRealm.token) return false;
+    setPairBusy(true);
+    setPairError("");
+    try {
+      const [realmMeta, publicMeta] = await Promise.all([
+        apiRequest<RealmInfo>("/realm", targetRealm.token, {}, undefined, cleanUrl),
+        publicApiRequest<PublicRealmInfo>(cleanUrl, "/info").catch(() => null),
+      ]);
+      const resolvedId = publicMeta?.realm_id || realmMeta.realm_id || realmMeta.realm;
+      if (targetRealm.realmId && resolvedId !== targetRealm.realmId) {
+        setPairError(
+          `That URL belongs to '${realmMeta.label || realmMeta.realm}' (${resolvedId}), not '${targetRealm.label}'.`,
+        );
+        return false;
+      }
+      const updated: StoredRealmProfile = {
+        ...targetRealm,
+        url: cleanUrl,
+        name: realmMeta.realm || targetRealm.name,
+        label: realmMeta.label || realmMeta.realm || targetRealm.label,
+        color: realmMeta.color || targetRealm.color,
+        notice: realmMeta.notice ?? targetRealm.notice,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveStoredRealm(updated);
+      const nextRealms = await listStoredRealms();
+      setRealms(nextRealms);
+      setPairModalOpen(false);
+      setEditingRealm(null);
+      await connectRealm(updated);
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        return false;
+      }
+      setPairError(err instanceof Error ? err.message : "Could not reach the updated realm URL.");
+      return false;
+    } finally {
+      setPairBusy(false);
+    }
+  };
+
+  const handleRemoveRealm = async (realmId: string) => {
+    await removeStoredRealm(realmId);
+    const nextRealms = await listStoredRealms();
+    setRealms(nextRealms);
+    if (activeRealmRef.current?.realmId === realmId) {
+      if (nextRealms.length > 0) {
+        await connectRealm(nextRealms[0]);
+      } else {
+        setActiveRealmId(null);
+        setStoredActiveRealmId(null);
+        setRealm(null);
+        setState(EMPTY_STATE);
+        setConnected(false);
+        setDeviceTokens([]);
+        applyRealmTheme("", undefined);
+      }
+    }
+  };
+
+  const handleLockAll = async () => {
+    clearStoredTokens();
+    await clearStoredRealms();
+    setRealms([]);
+    setActiveRealmId(null);
+    setRealm(null);
+    setState(EMPTY_STATE);
+    setConnected(false);
+    setPendingSubmissions({});
+    setSessionErrors({});
+    setGlobalError("");
+    setDeviceTokens([]);
+    setCurrentTokenId(null);
+    setIssuedDeviceToken(null);
+    setPairCodeResult(null);
+    setDevicesError("");
+    setPairModalOpen(false);
+    setEditingRealm(null);
+    setPairError("");
+    applyRealmTheme("", undefined);
+  };
+
   const handleNewChat = async () => {
-    if (!token) return;
+    if (!token || !activeRealm) return;
     setGlobalError("");
     const sid = newId().replaceAll("-", "").slice(0, 12);
     try {
@@ -274,7 +646,8 @@ export function App() {
         "/sessions",
         token,
         { method: "POST", body: JSON.stringify({ session_id: sid, title: "New chat" }) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       selectSession(sid);
       setState((prev) => ({ ...prev, messages: [] }));
@@ -293,13 +666,14 @@ export function App() {
   };
 
   const handleRenameSession = async (sid: string, title: string) => {
-    if (!token) return;
+    if (!token || !activeRealm) return;
     try {
       await apiRequest(
         `/sessions/${encodeURIComponent(sid)}/rename`,
         token,
         { method: "POST", body: JSON.stringify({ title }) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       await refreshState();
     } catch (err) {
@@ -308,13 +682,14 @@ export function App() {
   };
 
   const handleDeleteSession = async (sid: string) => {
-    if (!token) return;
+    if (!token || !activeRealm) return;
     try {
       await apiRequest(
         `/sessions/${encodeURIComponent(sid)}/delete`,
         token,
         { method: "POST", body: JSON.stringify({}) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       setPendingSubmissions((prev) => {
         if (!(sid in prev)) return prev;
@@ -336,14 +711,15 @@ export function App() {
   };
 
   const handleClearSession = async () => {
-    if (!token) return;
+    if (!token || !activeRealm) return;
     const sid = activeSessionRef.current;
     try {
       await apiRequest(
         "/conversation/reset",
         token,
         { method: "POST", body: JSON.stringify({ session_id: sid }) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       await refreshState(sid);
     } catch (err) {
@@ -352,7 +728,8 @@ export function App() {
   };
 
   const handleSend = async (prompt: string) => {
-    if (!token) return;
+    if (!token || !activeRealm) return;
+    const requestRealm = activeRealm;
     setGlobalError("");
     let sid = activeSessionRef.current;
     if (!sid) {
@@ -362,8 +739,10 @@ export function App() {
           "/sessions",
           token,
           { method: "POST", body: JSON.stringify({ session_id: sid, title: "New chat" }) },
-          handleUnauthorized,
+          () => handleRealmUnauthorized(requestRealm),
+          requestRealm.url,
         );
+        if (activeRealmRef.current?.realmId !== requestRealm.realmId) return;
         selectSession(sid);
       } catch (err) {
         setGlobalError(err instanceof Error ? err.message : "Could not start chat session");
@@ -388,32 +767,44 @@ export function App() {
           body: JSON.stringify({
             task_id: taskId,
             prompt,
-            realm: realm?.realm || "personal",
+            realm: realm?.realm || requestRealm.name || "personal",
             session_id: targetSid,
           }),
         },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(requestRealm),
+        requestRealm.url,
       );
+      if (activeRealmRef.current?.realmId !== requestRealm.realmId) return;
       if (result.task.state === "failed" && result.task.message) {
         setSessionError(targetSid, result.task.message);
       }
-      await refreshState(activeSessionRef.current ?? targetSid);
+      await refreshState(activeSessionRef.current ?? targetSid, requestRealm);
     } catch (err) {
-      setSessionError(targetSid, err instanceof Error ? err.message : "Request failed");
+      if (activeRealmRef.current?.realmId === requestRealm.realmId) {
+        setSessionError(targetSid, err instanceof Error ? err.message : "Request failed");
+      }
     } finally {
-      setPendingSubmissions((prev) => {
-        if (prev[targetSid]?.taskId !== taskId) return prev;
-        const copy = { ...prev };
-        delete copy[targetSid];
-        return copy;
-      });
+      if (activeRealmRef.current?.realmId === requestRealm.realmId) {
+        setPendingSubmissions((prev) => {
+          if (prev[targetSid]?.taskId !== taskId) return prev;
+          const copy = { ...prev };
+          delete copy[targetSid];
+          return copy;
+        });
+      }
     }
   };
 
   const handleCancelTask = async (taskId: string) => {
-    if (!token) return;
+    if (!token || !activeRealm) return;
     try {
-      await apiRequest(`/tasks/${encodeURIComponent(taskId)}/cancel`, token, { method: "POST" }, handleUnauthorized);
+      await apiRequest(
+        `/tasks/${encodeURIComponent(taskId)}/cancel`,
+        token,
+        { method: "POST" },
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
+      );
       setPendingSubmissions((prev) => {
         const next = { ...prev };
         let changed = false;
@@ -432,7 +823,7 @@ export function App() {
   };
 
   const handleA2uiAction = async (action: A2uiAction) => {
-    if (!token || actionBusy) return;
+    if (!token || !activeRealm || actionBusy) return;
     const sid = activeSessionRef.current;
     setSessionError(sid, "");
     setGlobalError("");
@@ -447,7 +838,8 @@ export function App() {
           `/approvals/${encodeURIComponent(approvalId)}`,
           token,
           { method: "POST", body: JSON.stringify({ task_id: taskId, approved }) },
-          handleUnauthorized,
+          () => handleRealmUnauthorized(activeRealm),
+          activeRealmUrl,
         );
         if (res.task?.state === "failed" && res.task?.message) {
           setSessionError(sid, res.task.message);
@@ -459,7 +851,8 @@ export function App() {
           `/facts/proposals/${encodeURIComponent(id)}`,
           token,
           { method: "POST", body: JSON.stringify({ approved }) },
-          handleUnauthorized,
+          () => handleRealmUnauthorized(activeRealm),
+          activeRealmUrl,
         );
       } else if (action.name === "skill_proposal.decide") {
         const id = String(ctx.id || "");
@@ -469,7 +862,8 @@ export function App() {
           `/skills/proposals/${encodeURIComponent(id)}`,
           token,
           { method: "POST", body: JSON.stringify({ approved, install }) },
-          handleUnauthorized,
+          () => handleRealmUnauthorized(activeRealm),
+          activeRealmUrl,
         );
       }
       await refreshState();
@@ -481,14 +875,15 @@ export function App() {
   };
 
   const handleUninstallSkill = async (proposalId: string) => {
-    if (!token || actionBusy) return;
+    if (!token || !activeRealm || actionBusy) return;
     setActionBusy(true);
     try {
       await apiRequest(
         `/skills/proposals/${encodeURIComponent(proposalId)}`,
         token,
         { method: "POST", body: JSON.stringify({ action: "uninstall" }) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       await refreshState();
     } catch (err) {
@@ -504,14 +899,15 @@ export function App() {
     message: string;
     recurrence: string;
   }) => {
-    if (!token) return;
+    if (!token || !activeRealm) return;
     setActionBusy(true);
     try {
       await apiRequest(
         "/reminders",
         token,
         { method: "POST", body: JSON.stringify(payload) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       await refreshState();
     } finally {
@@ -520,14 +916,15 @@ export function App() {
   };
 
   const handleCompleteReminder = async (id: string) => {
-    if (!token || actionBusy) return;
+    if (!token || !activeRealm || actionBusy) return;
     setActionBusy(true);
     try {
       await apiRequest(
         `/reminders/${encodeURIComponent(id)}/complete`,
         token,
         { method: "POST", body: JSON.stringify({}) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       await refreshState();
     } catch (err) {
@@ -538,14 +935,15 @@ export function App() {
   };
 
   const handleDismissReminder = async (id: string) => {
-    if (!token || actionBusy) return;
+    if (!token || !activeRealm || actionBusy) return;
     setActionBusy(true);
     try {
       await apiRequest(
         `/reminders/${encodeURIComponent(id)}/dismiss`,
         token,
         { method: "POST", body: JSON.stringify({}) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       await refreshState();
     } catch (err) {
@@ -556,14 +954,15 @@ export function App() {
   };
 
   const handleRunDueReminders = async () => {
-    if (!token || actionBusy) return;
+    if (!token || !activeRealm || actionBusy) return;
     setActionBusy(true);
     try {
       await apiRequest(
         "/reminders/run-due",
         token,
         { method: "POST", body: JSON.stringify({}) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       await refreshState();
     } catch (err) {
@@ -574,17 +973,19 @@ export function App() {
   };
 
   const handleLoadTaskEvents = async (taskId: string) => {
+    if (!activeRealm) return [];
     const res = await apiRequest<{ events: TaskEvent[] }>(
       `/tasks/${encodeURIComponent(taskId)}/events`,
       token,
       {},
-      handleUnauthorized,
+      () => handleRealmUnauthorized(activeRealm),
+      activeRealmUrl,
     );
     return res.events || [];
   };
 
   const handleIssueDeviceToken = async (label: string, expiryDays: number | null) => {
-    if (!token || devicesBusy) return;
+    if (!token || !activeRealm || devicesBusy) return;
     setDevicesBusy(true);
     setDevicesError("");
     try {
@@ -594,7 +995,8 @@ export function App() {
         "/tokens",
         token,
         { method: "POST", body: JSON.stringify(payload) },
-        handleUnauthorized,
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       setIssuedDeviceToken(res);
       await refreshDevices();
@@ -607,19 +1009,44 @@ export function App() {
     }
   };
 
+  const handleCreatePairCode = async (label: string, expiryDays: number | null) => {
+    if (!token || !activeRealm || devicesBusy) return;
+    setDevicesBusy(true);
+    setDevicesError("");
+    try {
+      const payload: Record<string, unknown> = { label, ttl_seconds: 300 };
+      if (expiryDays !== null) payload.expiry_days = expiryDays;
+      const res = await apiRequest<PairCodeResponse>(
+        "/pair-codes",
+        token,
+        { method: "POST", body: JSON.stringify(payload) },
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
+      );
+      setPairCodeResult(res);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        setDevicesError(err instanceof Error ? err.message : "Could not generate pairing code");
+      }
+    } finally {
+      setDevicesBusy(false);
+    }
+  };
+
   const handleRevokeDeviceToken = async (tokenId: string) => {
-    if (!token || devicesBusy) return;
+    if (!token || !activeRealm || devicesBusy) return;
     setDevicesBusy(true);
     setDevicesError("");
     try {
       await apiRequest<RevokedDeviceTokenResponse>(
-        `/tokens/${encodeURIComponent(tokenId)}/revoke`,
+        `/devices/${encodeURIComponent(tokenId)}`,
         token,
-        { method: "POST", body: JSON.stringify({}) },
-        handleUnauthorized,
+        { method: "DELETE" },
+        () => handleRealmUnauthorized(activeRealm),
+        activeRealmUrl,
       );
       if (currentTokenId && tokenId === currentTokenId) {
-        lock("Current device token was revoked.");
+        handleRealmUnauthorized(activeRealm);
         return;
       }
       await refreshDevices();
@@ -632,19 +1059,27 @@ export function App() {
     }
   };
 
-  if (!authenticated) {
+  if (booting) {
     return (
-      <LoginScreen
-        initialRemember={initialStored.remembered}
-        error={loginError}
-        connecting={connecting}
-        onConnect={(tok, remember) => connect(tok, remember, false)}
+      <div className="min-h-full flex items-center justify-center bg-[#131314] text-sm text-[#9aa0aa]">
+        Loading Paimon shell…
+      </div>
+    );
+  }
+
+  if (!activeRealm) {
+    return (
+      <PairRealmView
+        suggestedUrl={pairSuggestedUrl}
+        initialError={pairError}
+        busy={pairBusy}
+        onSubmitPair={handleSubmitPair}
       />
     );
   }
 
-  const realmLabel = realm?.label || realm?.realm || "personal";
-  const realmColor = realm?.color || "#1f5fbf";
+  const realmLabel = realm?.label || activeRealm.label || realm?.realm || activeRealm.name || "personal";
+  const realmColor = realm?.color || activeRealm.color || "#1f5fbf";
   const realmInk = contrastColor(realmColor);
   const currentPending = activeSessionId ? pendingSubmissions[activeSessionId] || null : null;
   const activeTask =
@@ -784,6 +1219,8 @@ export function App() {
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         realm={realm}
+        realms={realms}
+        activeRealmId={activeRealmId}
         connected={connected}
         sessions={state.sessions}
         activeSessionId={activeSessionId}
@@ -794,15 +1231,29 @@ export function App() {
         dueRemindersCount={dueRemindersCount}
         factsCount={state.facts.length}
         activeDevicesCount={deviceTokens.filter((item) => item.active).length}
+        onSelectRealm={handleSelectRealm}
+        onOpenPairModal={(suggested) => {
+          setEditingRealm(null);
+          setPairSuggestedUrl(suggested || "");
+          setPairError("");
+          setPairModalOpen(true);
+        }}
+        onOpenRepairModal={(target) => {
+          setEditingRealm(target);
+          setPairSuggestedUrl(target.url);
+          setPairError("");
+          setPairModalOpen(true);
+        }}
+        onRemoveRealm={(realmId) => void handleRemoveRealm(realmId)}
         onSelectTab={(tab) => {
           setActiveTab(tab);
-          if (tab === "devices") refreshDevices();
+          if (tab === "devices") void refreshDevices();
         }}
         onNewChat={handleNewChat}
         onSelectSession={handleSelectSession}
         onRenameSession={handleRenameSession}
         onDeleteSession={handleDeleteSession}
-        onLock={() => lock("")}
+        onLock={() => void handleLockAll()}
       />
 
       {/* Center Column */}
@@ -854,6 +1305,28 @@ export function App() {
             </button>
           </div>
         </header>
+
+        {!connected && connectionHint && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#6e5c2b] bg-[#2a2414] px-4 py-2 text-xs text-[#fde7a3]">
+            <span className="flex items-center gap-2 min-w-0">
+              <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{connectionHint}</span>
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setEditingRealm(activeRealm);
+                setPairSuggestedUrl(activeRealm.url);
+                setPairError("");
+                setPairModalOpen(true);
+              }}
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              <span>Update URL / Re-pair</span>
+            </Button>
+          </div>
+        )}
 
         {/* Active View */}
         {activeTab === "chat" && (
@@ -915,6 +1388,8 @@ export function App() {
 
         {activeTab === "devices" && (
           <DevicesView
+            realmUrl={activeRealmUrl}
+            realmLabel={realmLabel}
             tokens={deviceTokens}
             authKind={authKind}
             currentTokenId={currentTokenId}
@@ -922,8 +1397,11 @@ export function App() {
             busy={devicesBusy}
             error={devicesError}
             issuedToken={issuedDeviceToken}
+            pairCodeResult={pairCodeResult}
             onDismissIssuedToken={() => setIssuedDeviceToken(null)}
+            onDismissPairCode={() => setPairCodeResult(null)}
             onIssueToken={handleIssueDeviceToken}
+            onCreatePairCode={handleCreatePairCode}
             onRevokeToken={handleRevokeDeviceToken}
             onRefresh={() => refreshDevices()}
           />
@@ -945,6 +1423,23 @@ export function App() {
             {inspectorBody}
           </div>
         </div>
+      )}
+
+      {pairModalOpen && (
+        <PairRealmView
+          modal
+          editingRealm={editingRealm}
+          suggestedUrl={pairSuggestedUrl}
+          initialError={pairError}
+          busy={pairBusy}
+          onClose={() => {
+            setPairModalOpen(false);
+            setEditingRealm(null);
+            setPairError("");
+          }}
+          onSubmitPair={handleSubmitPair}
+          onTryReuseToken={handleTryReuseToken}
+        />
       )}
     </div>
   );

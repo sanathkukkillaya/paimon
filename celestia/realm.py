@@ -45,6 +45,39 @@ def parse_realm_links(value: str | None) -> tuple[RealmLink, ...]:
     return tuple(links)
 
 
+def parse_allowed_origins(value: str | None) -> tuple[str, ...]:
+    """Parse and validate PAIMON_ALLOWED_ORIGINS as comma- or semicolon-delimited origins."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ()
+    origins: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[,;]", raw):
+        item = part.strip().rstrip("/")
+        if not item:
+            continue
+        if item == "*":
+            raise RealmValidationError("allowed_origins cannot use wildcard '*'")
+        try:
+            parsed = urlsplit(item)
+            origin_host = (parsed.hostname or "").lower()
+            parsed.port
+        except ValueError as exc:
+            raise RealmValidationError("allowed_origins entry is invalid") from exc
+        if parsed.username is not None or parsed.password is not None:
+            raise RealmValidationError("allowed_origins entry cannot contain userinfo")
+        if parsed.query or parsed.fragment or not origin_host:
+            raise RealmValidationError("allowed_origins entry must be a bare origin (scheme://host[:port])")
+        if parsed.scheme != "https" and not (parsed.scheme == "http" and origin_host in _LOOPBACK_HOSTS):
+            raise RealmValidationError("allowed_origins entries must use HTTPS (HTTP is allowed only for loopback)")
+        normalized = f"{parsed.scheme}://{parsed.netloc}".lower()
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        origins.append(normalized)
+    return tuple(origins)
+
+
 @dataclass(frozen=True)
 class RealmConfig:
     name: str = PERSONAL
@@ -60,6 +93,8 @@ class RealmConfig:
     color: str | None = None
     links: tuple[RealmLink, ...] = ()
     notice: str = ""
+    allowed_origins: tuple[str, ...] = ()
+    realm_id: str | None = None
 
 
 def _clean_name(name: str) -> str:
@@ -119,6 +154,25 @@ def validate_realm_config(config: RealmConfig) -> RealmConfig:
             raise RealmValidationError("realm link URL cannot contain a query or fragment")
         if parsed.scheme != "https" and not (parsed.scheme == "http" and hostname in _LOOPBACK_HOSTS):
             raise RealmValidationError("realm links must use HTTPS (HTTP is allowed only for loopback URLs)")
+
+    if config.realm_id is not None and not _REALM_NAME_RE.match(str(config.realm_id).strip()):
+        raise RealmValidationError("realm_id must be alphanumeric with optional '-' or '_'")
+    for origin in config.allowed_origins:
+        raw_origin = str(origin or "").strip()
+        if raw_origin == "*":
+            raise RealmValidationError("allowed_origins cannot use wildcard '*'")
+        try:
+            parsed_origin = urlsplit(raw_origin)
+            origin_host = (parsed_origin.hostname or "").lower()
+            parsed_origin.port
+        except ValueError as exc:
+            raise RealmValidationError("allowed_origins entry is invalid") from exc
+        if parsed_origin.username is not None or parsed_origin.password is not None:
+            raise RealmValidationError("allowed_origins entry cannot contain userinfo")
+        if parsed_origin.path not in {"", "/"} or parsed_origin.query or parsed_origin.fragment or not origin_host:
+            raise RealmValidationError("allowed_origins entry must be a bare origin (scheme://host[:port])")
+        if parsed_origin.scheme != "https" and not (parsed_origin.scheme == "http" and origin_host in _LOOPBACK_HOSTS):
+            raise RealmValidationError("allowed_origins entries must use HTTPS (HTTP is allowed only for loopback)")
 
     _path_key(config.env_file)
     _path_key(config.data_dir)

@@ -5,6 +5,7 @@ import {
   Brain,
   Check,
   ChevronDown,
+  Link2,
   Lock,
   MessageSquare,
   Pencil,
@@ -16,7 +17,8 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { RealmInfo, SessionSummary } from "@/lib/types";
+import { normalizeRealmUrl } from "@/lib/api";
+import type { RealmInfo, SessionSummary, StoredRealmProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export type NavTab = "chat" | "memory" | "reminders" | "activity" | "devices";
@@ -25,6 +27,8 @@ interface SidebarProps {
   open: boolean;
   onClose: () => void;
   realm: RealmInfo | null;
+  realms: StoredRealmProfile[];
+  activeRealmId: string | null;
   connected: boolean;
   sessions: SessionSummary[];
   activeSessionId: string | null;
@@ -35,6 +39,10 @@ interface SidebarProps {
   dueRemindersCount: number;
   factsCount: number;
   activeDevicesCount?: number;
+  onSelectRealm: (realmId: string) => void;
+  onOpenPairModal: (suggestedUrl?: string) => void;
+  onOpenRepairModal: (realm: StoredRealmProfile) => void;
+  onRemoveRealm: (realmId: string) => void;
   onSelectTab: (tab: NavTab) => void;
   onNewChat: () => void;
   onSelectSession: (sessionId: string) => void;
@@ -47,6 +55,8 @@ export function Sidebar({
   open,
   onClose,
   realm,
+  realms,
+  activeRealmId,
   connected,
   sessions,
   activeSessionId,
@@ -57,6 +67,10 @@ export function Sidebar({
   dueRemindersCount,
   factsCount,
   activeDevicesCount = 0,
+  onSelectRealm,
+  onOpenPairModal,
+  onOpenRepairModal,
+  onRemoveRealm,
   onSelectTab,
   onNewChat,
   onSelectSession,
@@ -66,10 +80,19 @@ export function Sidebar({
 }: SidebarProps) {
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [draftTitle, setDraftTitle] = React.useState("");
-  const [switcherOpen, setSwitcherOpen] = React.useState(false);
+  const [switcherOpen, setSwitcherOpen] = React.useState(true);
 
-  const label = realm?.label || realm?.realm || "Realm";
-  const realmColor = realm?.color || "#1f5fbf";
+  const activeProfile = realms.find((r) => r.realmId === activeRealmId) || null;
+  const label = realm?.label || activeProfile?.label || realm?.realm || activeProfile?.name || "Realm";
+  const realmColor = realm?.color || activeProfile?.color || "#1f5fbf";
+
+  const unpairedSuggestedLinks = React.useMemo(() => {
+    const pairedUrls = new Set(realms.map((r) => normalizeRealmUrl(r.url)));
+    return (realm?.links || []).filter((link) => {
+      const clean = normalizeRealmUrl(link.url);
+      return clean && !pairedUrls.has(clean);
+    });
+  }, [realm, realms]);
 
   const startRename = (s: SessionSummary, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -112,32 +135,97 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Realm Switcher (links only) */}
-      {realm && realm.links.length > 0 && (
-        <div className="border-b border-[#2b2d34] px-3 py-2">
-          <button
-            type="button"
-            onClick={() => setSwitcherOpen((v) => !v)}
-            className="w-full flex items-center justify-between rounded-xl px-2.5 py-1.5 text-xs text-[#c4c7cf] hover:bg-[#24262b] cursor-pointer"
-          >
-            <span>Switch realm</span>
-            <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", switcherOpen && "rotate-180")} />
-          </button>
-          {switcherOpen && (
-            <div className="mt-1 space-y-1 pl-1">
-              {realm.links.map((link) => (
-                <a
-                  key={link.name}
-                  href={link.url}
-                  className="block rounded-lg px-2.5 py-1.5 text-xs text-[#e3e5ea] hover:bg-[#24262b]"
+      {/* Multi-Realm Switcher */}
+      <div className="border-b border-[#2b2d34] px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setSwitcherOpen((v) => !v)}
+          className="w-full flex items-center justify-between rounded-xl px-2.5 py-1.5 text-xs text-[#c4c7cf] hover:bg-[#24262b] cursor-pointer"
+        >
+          <span>Realms ({realms.length})</span>
+          <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", switcherOpen && "rotate-180")} />
+        </button>
+        {switcherOpen && (
+          <div className="mt-1 space-y-1 pl-0.5">
+            {realms.map((item) => {
+              const isActive = item.realmId === activeRealmId;
+              return (
+                <div
+                  key={item.realmId}
+                  onClick={() => {
+                    onSelectRealm(item.realmId);
+                    onClose();
+                  }}
+                  className={cn(
+                    "group flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs transition-colors cursor-pointer",
+                    isActive ? "bg-[#24262b] text-[#ffffff]" : "text-[#c4c7cf] hover:bg-[#202227]",
+                  )}
                 >
-                  {link.name}
-                </a>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+                  <span
+                    className="h-2 w-2 rounded-full shrink-0"
+                    style={{ backgroundColor: item.color || "#1f5fbf" }}
+                  />
+                  <span className="flex-1 truncate font-medium">{item.label || item.name}</span>
+                  {isActive && <Check className="h-3 w-3 text-[#79e0c0] shrink-0" />}
+                  <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                    <button
+                      type="button"
+                      aria-label={`Update URL or re-pair ${item.label || item.name}`}
+                      title="Update URL / Re-pair"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenRepairModal(item);
+                      }}
+                      className="p-1 rounded text-[#9aa0aa] hover:text-[#e3e5ea] hover:bg-[#2e3036] cursor-pointer"
+                    >
+                      <Link2 className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${item.label || item.name}`}
+                      title="Forget realm from this browser"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveRealm(item.realmId);
+                      }}
+                      className="p-1 rounded text-[#9aa0aa] hover:text-[#f28b82] hover:bg-[#3b2022] cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {unpairedSuggestedLinks.map((link) => (
+              <button
+                key={link.name}
+                type="button"
+                onClick={() => {
+                  onOpenPairModal(link.url);
+                  onClose();
+                }}
+                className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[#9aa0aa] hover:bg-[#202227] hover:text-[#e3e5ea] cursor-pointer text-left"
+              >
+                <Plus className="h-3 w-3 text-[#79e0c0] shrink-0" />
+                <span className="truncate">Pair {link.name}</span>
+              </button>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => {
+                onOpenPairModal();
+                onClose();
+              }}
+              className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[#79e0c0] hover:bg-[#202227] cursor-pointer text-left"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>Pair another realm</span>
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* New Chat Button */}
       <div className="p-3">
@@ -243,7 +331,7 @@ export function Sidebar({
             ) : (
               <Activity className="h-4 w-4" />
             )}
-            <span>Approvals & Tasks</span>
+            <span>Approvals &amp; Tasks</span>
           </span>
           {pendingApprovalsCount > 0 && <Badge tone="warn">{pendingApprovalsCount}</Badge>}
         </button>
@@ -292,9 +380,7 @@ export function Sidebar({
               }}
               className={cn(
                 "group flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs transition-colors cursor-pointer",
-                isActive
-                  ? "bg-[#24262b] text-[#ffffff]"
-                  : "text-[#c4c7cf] hover:bg-[#202227]",
+                isActive ? "bg-[#24262b] text-[#ffffff]" : "text-[#c4c7cf] hover:bg-[#202227]",
               )}
             >
               {isEditing ? (

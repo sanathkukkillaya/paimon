@@ -4,11 +4,61 @@ export interface RealmLink {
 }
 
 export interface RealmInfo {
+  realm_id?: string;
   realm: string;
   label: string;
   color: string;
   links: RealmLink[];
   notice: string;
+}
+
+export interface PublicRealmInfo {
+  realm_id: string;
+  realm: string;
+  label: string;
+  color: string;
+  notice: string;
+  pairing_modes?: string[];
+  version?: number;
+}
+
+export interface StoredRealmProfile {
+  realmId: string;
+  name: string;
+  label: string;
+  color: string;
+  url: string;
+  token: string;
+  notice: string;
+  deviceId?: string | null;
+  addedAt: string;
+  updatedAt: string;
+}
+
+export interface PairRealmResponse {
+  ok: boolean;
+  token: string;
+  device: DeviceTokenInfo;
+  realm_id: string;
+  realm: string;
+  label: string;
+  color: string;
+  notice: string;
+}
+
+export interface PairCodeResponse {
+  code: string;
+  pairing: {
+    id: string;
+    label: string;
+    created_at: string;
+    expires_at: string;
+    expiry_days: number | null;
+    used_at: string | null;
+    expired: boolean;
+    used: boolean;
+    active: boolean;
+  };
 }
 
 export interface SessionSummary {

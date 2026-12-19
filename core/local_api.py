@@ -21,7 +21,7 @@ from celestia.reminders import (
     ReminderStore,
     parse_due_at,
 )
-from celestia.tokens import FileTokenStore
+from celestia.tokens import FilePairingCodeStore, FileTokenStore
 from celestia.worker import ApprovalResume, WorkerRequest, WorkerResult
 from core import skills as core_skills
 from core.skill_proposals import SkillProposalStore, VALID_PROPOSAL_STATUSES
@@ -56,6 +56,7 @@ class LocalPaimonApi:
         realm_config=None,
         *,
         token_store: FileTokenStore | None = None,
+        pairing_store: FilePairingCodeStore | None = None,
     ):
         clean_token = str(token or "").strip()
         if token_store is None and not clean_token:
@@ -64,6 +65,9 @@ class LocalPaimonApi:
         self.token = clean_token
         self.realm_config = validate_realm_config(realm_config) if realm_config is not None else None
         self.token_store = token_store if token_store is not None else self._default_token_store(worker, self.realm_config)
+        self.pairing_store = (
+            pairing_store if pairing_store is not None else self._default_pairing_store(worker, self.realm_config, self.token_store)
+        )
 
     @staticmethod
     def _default_token_store(worker: PaimonWorkerAdapter, realm_config) -> FileTokenStore | None:
@@ -76,12 +80,41 @@ class LocalPaimonApi:
             return FileTokenStore(Path(realm_config.data_dir) / "tokens.json")
         return None
 
+    @staticmethod
+    def _default_pairing_store(
+        worker: PaimonWorkerAdapter,
+        realm_config,
+        token_store: FileTokenStore | None,
+    ) -> FilePairingCodeStore | None:
+        if token_store is not None:
+            return FilePairingCodeStore(token_store.path.with_name("pairing_codes.json"))
+        ledger = getattr(worker, "ledger", None)
+        if ledger is None:
+            ledger = getattr(getattr(worker, "orchestrator", None), "ledger", None)
+        if ledger is not None and getattr(ledger, "path", None) is not None:
+            return FilePairingCodeStore(Path(ledger.path).parent / "pairing_codes.json")
+        if realm_config is not None and getattr(realm_config, "data_dir", None) is not None:
+            return FilePairingCodeStore(Path(realm_config.data_dir) / "pairing_codes.json")
+        return None
+
     def handle(self, method: str, path: str, headers: dict | None = None, body: str | bytes = "") -> ApiResponse:
+        norm_method = str(method or "").upper()
+        parsed = urlparse(str(path or ""))
+        parts = [part for part in parsed.path.split("/") if part]
+
+        if norm_method == "GET" and parts == ["info"]:
+            return self._public_info()
+        if norm_method == "POST" and parts == ["pair"]:
+            try:
+                return self._pair_request(headers or {}, body)
+            except ValueError as exc:
+                return ApiResponse(400, {"error": str(exc)})
+
         principal = self._authenticate(headers or {})
         if principal is None:
             return ApiResponse(401, {"error": "unauthorized"})
 
-        response = self._route(method, path, body, principal)
+        response = self._route(norm_method, parsed, parts, body, principal)
         return ApiResponse(
             status=response.status,
             body=response.body,
@@ -89,33 +122,28 @@ class LocalPaimonApi:
             token_id=principal.token_id,
         )
 
-    def _route(self, method: str, path: str, body: str | bytes, principal: AuthPrincipal) -> ApiResponse:
-        method = str(method or "").upper()
-        parsed = urlparse(str(path or ""))
-        parts = [part for part in parsed.path.split("/") if part]
+    def _route(self, method: str, parsed, parts: list[str], body: str | bytes, principal: AuthPrincipal) -> ApiResponse:
         query = parse_qs(parsed.query)
 
         try:
             if method == "GET" and parts == ["realm"]:
-                realm = self.realm_config or getattr(getattr(self.worker, "config", None), "realm", None)
-                realm_name = getattr(realm, "name", None) or getattr(self.worker, "default_realm", "personal")
-                realm_name = str(realm_name)
-                label = getattr(realm, "label", None) or realm_name
-                defaults = {"office": "#b3261e", "personal": "#1f5fbf"}
-                color = getattr(realm, "color", None) or defaults.get(realm_name.lower(), "#5b5f66")
-                links = getattr(realm, "links", ()) or ()
+                meta = self._realm_metadata()
                 return ApiResponse(200, {
-                    "realm": realm_name,
-                    "label": str(label),
-                    "color": str(color),
-                    "links": [{"name": str(link.name), "url": str(link.url)} for link in links],
-                    "notice": str(getattr(realm, "notice", "") or ""),
+                    "realm": meta["realm"],
+                    "label": meta["label"],
+                    "color": meta["color"],
+                    "links": meta["links"],
+                    "notice": meta["notice"],
                 })
-            if method == "GET" and parts == ["tokens"]:
+            if method == "GET" and parts in (["tokens"], ["devices"]):
                 return self._list_tokens(query, principal)
             if method == "POST" and parts == ["tokens"]:
                 return self._issue_token(self._json_body(body))
+            if method == "POST" and parts == ["pair-codes"]:
+                return self._create_pair_code(self._json_body(body))
             if method == "POST" and len(parts) == 3 and parts[0] == "tokens" and parts[2] == "revoke":
+                return self._revoke_token(parts[1])
+            if method == "DELETE" and len(parts) == 2 and parts[0] in ("devices", "tokens"):
                 return self._revoke_token(parts[1])
             if method == "GET" and parts == ["state"]:
                 session_id = self._query_session_id(query)
@@ -462,14 +490,134 @@ class LocalPaimonApi:
     def _authorized(self, headers: dict) -> bool:
         return self._authenticate(headers) is not None
 
+    def _realm_metadata(self) -> dict:
+        realm = self.realm_config or getattr(getattr(self.worker, "config", None), "realm", None)
+        realm_name = getattr(realm, "name", None) or getattr(self.worker, "default_realm", "personal")
+        realm_name = str(realm_name)
+        realm_id = str(getattr(realm, "realm_id", None) or realm_name)
+        label = getattr(realm, "label", None) or realm_name
+        defaults = {"office": "#b3261e", "personal": "#1f5fbf"}
+        color = getattr(realm, "color", None) or defaults.get(realm_name.lower(), "#5b5f66")
+        links = getattr(realm, "links", ()) or ()
+        return {
+            "realm_id": realm_id,
+            "realm": realm_name,
+            "label": str(label),
+            "color": str(color),
+            "links": [{"name": str(link.name), "url": str(link.url)} for link in links],
+            "notice": str(getattr(realm, "notice", "") or ""),
+        }
+
+    def _public_info(self) -> ApiResponse:
+        meta = self._realm_metadata()
+        return ApiResponse(200, {
+            "realm_id": meta["realm_id"],
+            "realm": meta["realm"],
+            "label": meta["label"],
+            "color": meta["color"],
+            "notice": meta["notice"],
+            "pairing_modes": ["bootstrap", "code"],
+            "version": 1,
+        })
+
+    def _pair_request(self, headers: dict, body: str | bytes) -> ApiResponse:
+        if self.token_store is None:
+            return ApiResponse(503, {"error": "token store is unavailable"})
+        data = self._json_body(body)
+        label = str(data.get("label") or data.get("device_name") or "Paired browser").strip()
+        expiry_days = data.get("expiry_days")
+        expiry_seconds = data.get("expiry_seconds")
+        expires_at = data.get("expires_at")
+        if expiry_seconds is not None and isinstance(expiry_seconds, bool):
+            raise ValueError("expiry_seconds must be a number")
+        if expiry_days is not None and isinstance(expiry_days, bool):
+            raise ValueError("expiry_days must be a number")
+        if expires_at is not None and not isinstance(expires_at, str):
+            raise ValueError("expires_at must be an ISO-8601 timestamp string")
+
+        principal = self._authenticate(headers)
+        authorized_pair = False
+        auth_kind = None
+        if principal is not None:
+            authorized_pair = True
+            auth_kind = principal.kind
+        else:
+            raw_secret = str(
+                data.get("bootstrap_token") or data.get("password") or data.get("token") or ""
+            ).strip()
+            raw_code = str(data.get("code") or data.get("pairing_code") or "").strip()
+            if raw_secret and self.token and hmac.compare_digest(raw_secret.encode("utf-8"), self.token.encode("utf-8")):
+                authorized_pair = True
+                auth_kind = "bootstrap"
+            elif raw_code and self.pairing_store is not None:
+                consumed = self.pairing_store.consume(raw_code)
+                if consumed is not None:
+                    authorized_pair = True
+                    auth_kind = "pair_code"
+                    if not str(data.get("label") or data.get("device_name") or "").strip():
+                        label = consumed.label
+                    if expiry_days is None and expiry_seconds is None and expires_at is None:
+                        expiry_days = consumed.expiry_days
+
+        if not authorized_pair:
+            return ApiResponse(401, {"error": "invalid pairing credential or code"})
+
+        if expiry_days is None and expiry_seconds is None and expires_at is None:
+            expiry_days = 90
+
+        issued = self.token_store.issue(
+            label,
+            expiry_seconds=expiry_seconds,
+            expiry_days=expiry_days,
+            expires_at=expires_at,
+        )
+        meta = self._realm_metadata()
+        return ApiResponse(
+            200,
+            {
+                "ok": True,
+                "token": issued.token,
+                "device": issued.record.to_public_dict(),
+                "realm_id": meta["realm_id"],
+                "realm": meta["realm"],
+                "label": meta["label"],
+                "color": meta["color"],
+                "notice": meta["notice"],
+            },
+            auth_kind=auth_kind,
+            token_id=issued.record.id,
+        )
+
+    def _create_pair_code(self, data: dict) -> ApiResponse:
+        if self.pairing_store is None:
+            return ApiResponse(503, {"error": "pairing store is unavailable"})
+        label = str(data.get("label") or "Paired device").strip()
+        ttl_seconds = data.get("ttl_seconds", 300)
+        expiry_days = data.get("expiry_days", 90)
+        if isinstance(ttl_seconds, bool):
+            raise ValueError("ttl_seconds must be a number")
+        if expiry_days is not None and isinstance(expiry_days, bool):
+            raise ValueError("expiry_days must be a number")
+        issued = self.pairing_store.create(
+            label,
+            ttl_seconds=ttl_seconds,
+            expiry_days=expiry_days,
+        )
+        return ApiResponse(200, {
+            "code": issued.code,
+            "pairing": issued.record.to_public_dict(),
+        })
+
     def _list_tokens(self, query: dict[str, list[str]], principal: AuthPrincipal) -> ApiResponse:
         if self.token_store is None:
             return ApiResponse(503, {"error": "token store is unavailable"})
         status_values = query.get("status")
         status_filter = str(status_values[0]).strip().lower() if status_values else "all"
         records = self.token_store.list(status=status_filter)
+        items = [record.to_public_dict() for record in records]
         return ApiResponse(200, {
-            "tokens": [record.to_public_dict() for record in records],
+            "tokens": items,
+            "devices": items,
             "auth_kind": principal.kind,
             "current_token_id": principal.token_id,
         })

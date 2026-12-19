@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .realm import RealmConfig, RealmValidationError, parse_realm_links, validate_realm_config
+from .realm import RealmConfig, RealmValidationError, parse_allowed_origins, parse_realm_links, validate_realm_config
 from .tokens import FileTokenStore
 
 
@@ -268,8 +268,14 @@ def validate_realm_transport_env(
         )
 
     raw_links = str(settings.get("PAIMON_REALM_LINKS") or "").strip() or None
+    raw_origins = str(
+        settings.get("PAIMON_ALLOWED_ORIGINS")
+        or settings.get("ALLOWED_ORIGINS")
+        or ""
+    ).strip() or None
     try:
         links = parse_realm_links(raw_links)
+        allowed_origins = parse_allowed_origins(raw_origins)
         validate_realm_config(
             RealmConfig(
                 name=clean_realm,
@@ -281,6 +287,7 @@ def validate_realm_transport_env(
                 color=(str(settings.get("PAIMON_REALM_COLOR") or "").strip() or None),
                 links=links,
                 notice=str(settings.get("PAIMON_REALM_NOTICE") or "").strip(),
+                allowed_origins=allowed_origins,
             )
         )
     except RealmValidationError as exc:

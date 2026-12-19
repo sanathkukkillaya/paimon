@@ -94,6 +94,15 @@ def _tokens_main(argv: list[str]) -> int:
     revoke_p.add_argument("--root", default=str(ROOT), help="Workspace root override")
     revoke_p.add_argument("--json", action="store_true", help="Output JSON")
 
+    pair_p = sub.add_parser("pair-code", help="Generate a short-lived one-time pairing code (for QR / copy-paste pairing)")
+    pair_p.add_argument("--realm", default="personal", help="Realm name (default: personal)")
+    pair_p.add_argument("--label", default="My Phone", help="Default device label (default: 'My Phone')")
+    pair_p.add_argument("--ttl-seconds", type=float, default=300.0, help="Code validity in seconds (default: 300)")
+    pair_p.add_argument("--expires-days", type=float, default=90.0, help="Issued token expiry in days (default: 90)")
+    pair_p.add_argument("--url", default=None, help="Optional realm URL to include in a JSON pairing bundle")
+    pair_p.add_argument("--root", default=str(ROOT), help="Workspace root override")
+    pair_p.add_argument("--json", action="store_true", help="Output JSON")
+
     args = parser.parse_args(argv)
     realm = _clean_realm(args.realm)
     if realm is None:
@@ -102,6 +111,34 @@ def _tokens_main(argv: list[str]) -> int:
 
     root = Path(args.root).resolve()
     store = FileTokenStore(root / "data" / "realms" / realm / "tokens.json")
+    if args.action == "pair-code":
+        from celestia.tokens import FilePairingCodeStore
+
+        pairing_store = FilePairingCodeStore(root / "data" / "realms" / realm / "pairing_codes.json")
+        try:
+            issued = pairing_store.create(
+                args.label,
+                ttl_seconds=args.ttl_seconds,
+                expiry_days=args.expires_days,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        payload = {
+            "realm": realm,
+            "code": issued.code,
+            "pairing": issued.record.to_public_dict(),
+        }
+        if args.url:
+            payload["url"] = str(args.url).strip().rstrip("/")
+        if args.json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(f"Pairing code for realm '{realm}' (expires {issued.record.expires_at}):")
+            print(f"  Code:  {issued.code}")
+            if args.url:
+                print(f"  Bundle: {json.dumps({'url': payload['url'], 'code': issued.code})}")
+        return 0
 
     if args.action == "issue":
         try:
@@ -335,8 +372,12 @@ def main(argv=None) -> int:
 
     from core.local_server import create_local_server
     from core.realm_launcher import build_realm_host_config, build_subprocess_realm_api
-    from celestia.realm import parse_realm_links
+    from celestia.realm import parse_allowed_origins, parse_realm_links
 
+    allowed_origins_raw = (
+        _optional_setting(settings, "PAIMON_ALLOWED_ORIGINS")
+        or _optional_setting(settings, "ALLOWED_ORIGINS")
+    )
     config = build_realm_host_config(
         root=ROOT,
         realm_name=realm,
@@ -351,6 +392,7 @@ def main(argv=None) -> int:
         realm_color=_optional_setting(settings, "PAIMON_REALM_COLOR"),
         realm_links=parse_realm_links(_optional_setting(settings, "PAIMON_REALM_LINKS")),
         realm_notice=_optional_setting(settings, "PAIMON_REALM_NOTICE") or "",
+        allowed_origins=parse_allowed_origins(allowed_origins_raw),
         allow_empty_bootstrap_token=has_device_tokens,
     )
     api = build_subprocess_realm_api(config)

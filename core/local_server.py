@@ -135,8 +135,40 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
         def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
             self._dispatch()
 
-        def do_OPTIONS(self):  # noqa: N802 - never enable cross-origin access
-            self.send_error(405)
+        def do_DELETE(self):  # noqa: N802 - BaseHTTPRequestHandler API
+            self._dispatch()
+
+        def do_OPTIONS(self):  # noqa: N802 - allowlisted CORS preflight only
+            parsed = urlsplit(self.path)
+            if not parsed.path.startswith("/api/"):
+                self.send_error(405)
+                return
+            origin = self._allowed_origin()
+            if not origin:
+                self.send_error(405)
+                return
+            self.send_response(204)
+            self._security_headers("application/json; charset=utf-8", cors_origin=origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _allowed_origin(self) -> str | None:
+            raw_origin = ""
+            for key, value in self.headers.items():
+                if str(key).lower() == "origin":
+                    raw_origin = str(value or "").strip().rstrip("/")
+                    break
+            if not raw_origin:
+                return None
+            realm = api.realm_config or getattr(getattr(api.worker, "config", None), "realm", None)
+            allowed = getattr(realm, "allowed_origins", ()) or ()
+            for candidate in allowed:
+                if str(candidate or "").strip().rstrip("/") == raw_origin:
+                    return raw_origin
+            return None
 
         def _dispatch(self):
             parsed = urlsplit(self.path)
@@ -151,9 +183,10 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
             if not route.startswith("/api/"):
                 self._send_json(404, b'{"error":"not found"}')
                 return
+            cors_origin = self._allowed_origin()
             peer = _request_peer(dict(self.headers), self.client_address)
             if guard is not None and not guard.allow(peer):
-                self._send_json(429, b'{"error":"rate limit exceeded"}', retry_after="60")
+                self._send_json(429, b'{"error":"rate limit exceeded"}', retry_after="60", cors_origin=cors_origin)
                 try:
                     guard.audit(peer, self.command, "/api/rate-limited", 429)
                 except RuntimeError:
@@ -162,10 +195,10 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
             try:
                 length = int(self.headers.get("Content-Length", "0") or "0")
             except ValueError:
-                self._send_json(400, b'{"error":"invalid content length"}')
+                self._send_json(400, b'{"error":"invalid content length"}', cors_origin=cors_origin)
                 return
             if length < 0 or length > _MAX_BODY_BYTES:
-                self._send_json(413, b'{"error":"request body too large"}')
+                self._send_json(413, b'{"error":"request body too large"}', cors_origin=cors_origin)
                 return
             body = self.rfile.read(length) if length else b""
             api_path = route[4:] or "/"
@@ -191,7 +224,7 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
                         pass
             except RuntimeError:
                 status, payload = 503, b'{"error":"audit log unavailable"}'
-            self._send_json(status, payload)
+            self._send_json(status, payload, cors_origin=cors_origin)
 
         @staticmethod
         def _audit_route(path: str) -> str:
@@ -228,9 +261,9 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
             self.end_headers()
             self.wfile.write(payload)
 
-        def _send_json(self, status: int, payload: bytes, retry_after: str | None = None):
+        def _send_json(self, status: int, payload: bytes, retry_after: str | None = None, cors_origin: str | None = None):
             self.send_response(status)
-            self._security_headers("application/json; charset=utf-8")
+            self._security_headers("application/json; charset=utf-8", cors_origin=cors_origin)
             self.send_header("Cache-Control", "no-store")
             if retry_after:
                 self.send_header("Retry-After", retry_after)
@@ -238,12 +271,15 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
             self.end_headers()
             self.wfile.write(payload)
 
-        def _security_headers(self, content_type: str):
+        def _security_headers(self, content_type: str, cors_origin: str | None = None):
             self.send_header("Content-Type", content_type)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'")
+            self.send_header("Content-Security-Policy", _build_csp(api))
+            if cors_origin:
+                self.send_header("Access-Control-Allow-Origin", cors_origin)
+                self.send_header("Vary", "Origin")
 
         def log_message(self, _format, *args):  # noqa: A002 - BaseHTTPRequestHandler API
             return
@@ -288,6 +324,33 @@ def create_local_server(
     server = _ExclusiveLoopbackHTTPServer((host, int(port)), make_handler(api, guard))
     server.daemon_threads = True
     return server
+
+
+def _build_csp(api: LocalPaimonApi) -> str:
+    # Multi-realm PWA shell (Option B & Option S) needs to fetch paired realm
+    # APIs over HTTPS (and loopback HTTP during local dev) while keeping
+    # scripts, styles, frames, and workers locked down to 'self'.
+    realm = api.realm_config or getattr(getattr(api.worker, "config", None), "realm", None)
+    connect_sources = ["'self'"]
+    for link in getattr(realm, "links", ()) or ():
+        parsed = urlsplit(str(getattr(link, "url", "") or ""))
+        if parsed.scheme and parsed.netloc:
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            if origin not in connect_sources:
+                connect_sources.append(origin)
+    if getattr(realm, "pwa_enabled", False):
+        for scheme in ("https:", "http://127.0.0.1:*", "http://localhost:*"):
+            if scheme not in connect_sources:
+                connect_sources.append(scheme)
+    return (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self'; "
+        f"connect-src {' '.join(connect_sources)}; "
+        "img-src 'self' data:; "
+        "manifest-src 'self'; "
+        "worker-src 'self'"
+    )
 
 
 def _pwa_enabled(api: LocalPaimonApi) -> bool:

@@ -177,7 +177,10 @@ class LocalServerTests(unittest.TestCase):
         try:
             with urllib.request.urlopen(base + "/manifest.webmanifest", timeout=3) as response:
                 manifest = json.loads(response.read())
-                self.assertEqual(response.headers["Content-Security-Policy"], "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'")
+                self.assertEqual(
+                    response.headers["Content-Security-Policy"],
+                    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; img-src 'self' data:; manifest-src 'self'; worker-src 'self'",
+                )
             with urllib.request.urlopen(base + "/icon.svg", timeout=3) as response:
                 icon = response.read().decode("utf-8")
             self.assertEqual(manifest["name"], "Paimon · Office & Work")
@@ -219,7 +222,8 @@ class LocalServerTests(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_address[1]}"
         expected_csp = (
             "default-src 'self'; script-src 'self'; style-src 'self'; "
-            "connect-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'"
+            "connect-src 'self' https: http://127.0.0.1:* http://localhost:*; "
+            "img-src 'self' data:; manifest-src 'self'; worker-src 'self'"
         )
         try:
             with urllib.request.urlopen(base + "/", timeout=3) as resp:
@@ -454,6 +458,104 @@ class LocalServerTests(unittest.TestCase):
             self.assertNotIn("sensitive-skill-instructions", audit)
             self.assertNotIn(proposal["id"], audit)
             self.assertNotIn("secret", audit)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_cors_allows_configured_origins_and_rejects_unlisted_origins(self):
+        from celestia.tokens import FilePairingCodeStore, FileTokenStore
+
+        managed = build_managed_worker(
+            memory_dir=self.root / "memory",
+            ledger_path=self.root / "ledger.json",
+            approvals_path=self.root / "approvals.json",
+            llm=FakeLLM([final("done")]),
+        )
+        realm_cfg = RealmConfig(
+            name="personal",
+            realm_id="realm-cors-1",
+            pwa_enabled=True,
+            allowed_origins=("https://shell.example.com", "http://127.0.0.1:4173"),
+        )
+        api = LocalPaimonApi(
+            managed.worker,
+            token="secret",
+            realm_config=realm_cfg,
+            token_store=FileTokenStore(self.root / "tokens.json"),
+            pairing_store=FilePairingCodeStore(self.root / "pairing_codes.json"),
+        )
+        server = create_local_server(api, port=0, rate_limit=20)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            # Preflight from allowed origin succeeds with CORS headers
+            preflight_ok = urllib.request.Request(
+                base + "/api/pair",
+                headers={
+                    "Origin": "https://shell.example.com",
+                    "Access-Control-Request-Method": "POST",
+                },
+                method="OPTIONS",
+            )
+            with urllib.request.urlopen(preflight_ok, timeout=3) as resp:
+                self.assertEqual(resp.status, 204)
+                self.assertEqual(resp.headers["Access-Control-Allow-Origin"], "https://shell.example.com")
+                self.assertIn("DELETE", resp.headers["Access-Control-Allow-Methods"])
+                self.assertIn("Authorization", resp.headers["Access-Control-Allow-Headers"])
+
+            # Preflight from unlisted origin is rejected with 403
+            preflight_bad = urllib.request.Request(
+                base + "/api/pair",
+                headers={
+                    "Origin": "https://evil.example.com",
+                    "Access-Control-Request-Method": "POST",
+                },
+                method="OPTIONS",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                urllib.request.urlopen(preflight_bad, timeout=3)
+            self.assertEqual(denied.exception.code, 405)
+            denied.exception.close()
+
+            # Unauthenticated GET /api/info includes ACAO for allowed origin only
+            info_ok = urllib.request.Request(
+                base + "/api/info",
+                headers={"Origin": "https://shell.example.com"},
+            )
+            with urllib.request.urlopen(info_ok, timeout=3) as resp:
+                self.assertEqual(resp.headers["Access-Control-Allow-Origin"], "https://shell.example.com")
+                self.assertEqual(json.loads(resp.read())["realm_id"], "realm-cors-1")
+
+            info_bad = urllib.request.Request(
+                base + "/api/info",
+                headers={"Origin": "https://evil.example.com"},
+            )
+            with urllib.request.urlopen(info_bad, timeout=3) as resp:
+                self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
+
+            # Authenticated DELETE /api/devices/:id works over HTTP for allowed origin
+            pair_req = urllib.request.Request(
+                base + "/api/pair",
+                data=json.dumps({"bootstrap_token": "secret", "label": "CORS Browser"}).encode("utf-8"),
+                headers={"Origin": "https://shell.example.com", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(pair_req, timeout=3) as resp:
+                self.assertEqual(resp.headers["Access-Control-Allow-Origin"], "https://shell.example.com")
+                paired = json.loads(resp.read())
+            dev_id = paired["device"]["id"]
+            dev_tok = paired["token"]
+
+            del_req = urllib.request.Request(
+                base + f"/api/devices/{dev_id}",
+                headers={"Origin": "https://shell.example.com", "Authorization": f"Bearer {dev_tok}"},
+                method="DELETE",
+            )
+            with urllib.request.urlopen(del_req, timeout=3) as resp:
+                self.assertEqual(resp.headers["Access-Control-Allow-Origin"], "https://shell.example.com")
+                self.assertTrue(json.loads(resp.read())["device"]["revoked"])
         finally:
             server.shutdown()
             server.server_close()

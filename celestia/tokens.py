@@ -18,6 +18,7 @@ from uuid import uuid4
 
 
 TOKEN_PREFIX = "pmn_"
+PAIRING_CODE_PREFIX = "pair_"
 MAX_LABEL_LENGTH = 80
 
 
@@ -52,6 +53,166 @@ def _validate_label(label: str) -> str:
     if any(ord(ch) < 32 for ch in cleaned):
         raise ValueError("device label cannot contain control characters")
     return cleaned
+
+
+@dataclass(frozen=True)
+class PairingCodeRecord:
+    id: str
+    label: str
+    salt: str
+    code_hash: str
+    created_at: str
+    expires_at: str
+    expiry_days: float | None = None
+    used_at: str | None = None
+
+    def to_public_dict(self, *, at: datetime | None = None) -> dict:
+        expired = _is_pair_code_expired(self, at=at)
+        used = self.used_at is not None
+        return {
+            "id": self.id,
+            "label": self.label,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+            "expiry_days": self.expiry_days,
+            "used_at": self.used_at,
+            "expired": expired,
+            "used": used,
+            "active": (not used) and (not expired),
+        }
+
+
+@dataclass(frozen=True)
+class IssuedPairingCode:
+    record: PairingCodeRecord
+    code: str
+
+
+def _is_pair_code_expired(record: PairingCodeRecord, *, at: datetime | None = None) -> bool:
+    try:
+        expires_at = _parse_iso(record.expires_at)
+    except (TypeError, ValueError):
+        return True
+    if expires_at is None:
+        return True
+    return (at or _utcnow()) >= expires_at
+
+
+def _pairing_code_from_dict(raw: object) -> PairingCodeRecord | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return PairingCodeRecord(
+            id=str(raw["id"]),
+            label=str(raw["label"]),
+            salt=str(raw["salt"]),
+            code_hash=str(raw["code_hash"]),
+            created_at=str(raw["created_at"]),
+            expires_at=str(raw["expires_at"]),
+            expiry_days=float(raw["expiry_days"]) if raw.get("expiry_days") is not None else None,
+            used_at=str(raw["used_at"]) if raw.get("used_at") is not None else None,
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+class FilePairingCodeStore:
+    """Thread-safe short-lived one-time pairing code store scoped to a realm."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self._lock = threading.RLock()
+
+    def _load(self) -> list[dict]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return []
+        return data if isinstance(data, list) else []
+
+    def _save(self, records: list[dict]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(f"{self.path.name}.{uuid4().hex[:8]}.tmp")
+        tmp.write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def create(
+        self,
+        label: str = "Paired device",
+        *,
+        ttl_seconds: float = 300.0,
+        expiry_days: float | None = 90.0,
+    ) -> IssuedPairingCode:
+        clean_label = _validate_label(label)
+        try:
+            ttl = float(ttl_seconds)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ttl_seconds must be a positive finite number") from exc
+        if not math.isfinite(ttl) or ttl <= 0 or ttl > 3600:
+            raise ValueError("ttl_seconds must be between 1 and 3600")
+        if expiry_days is not None:
+            try:
+                days = float(expiry_days)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("expiry_days must be a positive finite number") from exc
+            if not math.isfinite(days) or days <= 0:
+                raise ValueError("expiry_days must be a positive finite number")
+            clean_expiry_days: float | None = days
+        else:
+            clean_expiry_days = None
+
+        now = _utcnow()
+        expires_at = (now + timedelta(seconds=ttl)).isoformat(timespec="seconds")
+        raw_code = f"{PAIRING_CODE_PREFIX}{secrets.token_urlsafe(18)}"
+        salt = secrets.token_hex(16)
+        code_hash = _hash_token(salt, raw_code)
+        record = PairingCodeRecord(
+            id=uuid4().hex[:12],
+            label=clean_label,
+            salt=salt,
+            code_hash=code_hash,
+            created_at=now.isoformat(timespec="seconds"),
+            expires_at=expires_at,
+            expiry_days=clean_expiry_days,
+            used_at=None,
+        )
+        with self._lock:
+            records = [
+                raw
+                for raw in self._load()
+                if (parsed := _pairing_code_from_dict(raw)) is not None
+                and parsed.used_at is None
+                and not _is_pair_code_expired(parsed, at=now)
+            ]
+            records.append(asdict(record))
+            self._save(records)
+        return IssuedPairingCode(record=record, code=raw_code)
+
+    def consume(self, raw_code: str, *, at: datetime | None = None) -> PairingCodeRecord | None:
+        candidate = str(raw_code or "").strip()
+        if not candidate:
+            return None
+        check_at = at or _utcnow()
+        with self._lock:
+            records = self._load()
+            matched_index: int | None = None
+            for idx, raw in enumerate(records):
+                if not isinstance(raw, dict):
+                    continue
+                salt = str(raw.get("salt") or "")
+                expected_hash = str(raw.get("code_hash") or "")
+                if not salt or not expected_hash:
+                    continue
+                if hmac.compare_digest(_hash_token(salt, candidate), expected_hash):
+                    matched_index = idx
+            if matched_index is None:
+                return None
+            record = _pairing_code_from_dict(records[matched_index])
+            if record is None or record.used_at is not None or _is_pair_code_expired(record, at=check_at):
+                return None
+            records[matched_index]["used_at"] = check_at.astimezone(timezone.utc).isoformat(timespec="seconds")
+            self._save(records)
+            return _pairing_code_from_dict(records[matched_index])
 
 
 @dataclass(frozen=True)
