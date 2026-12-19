@@ -657,11 +657,17 @@ def _run_celestia_worker() -> int:
     """Execute one private JSON request in this realm-scoped child process."""
     try:
         request = __import__("json").load(sys.stdin)
-        from celestia.realm import RealmConfig
+        from celestia.realm import RealmConfig, RealmLink
         from core.managed_worker import build_managed_worker
 
         rc = request["realm_config"]
         realm = str(rc["name"])
+        raw_links = rc.get("links") or []
+        links = tuple(
+            RealmLink(str(item["name"]), str(item["url"]))
+            for item in raw_links
+            if isinstance(item, dict) and item.get("name") and item.get("url")
+        )
         realm_config = RealmConfig(
             name=realm, env_file=rc["env_file"], data_dir=rc["data_dir"], skills_dir=rc["skills_dir"],
             allowed_apps_unrestricted=bool(rc.get("allowed_apps_unrestricted", False)),
@@ -669,6 +675,10 @@ def _run_celestia_worker() -> int:
             pwa_enabled=bool(rc.get("pwa_enabled", False)),
             token_auth_enabled=bool(rc.get("token_auth_enabled", True)),
             private_transport_enabled=bool(rc.get("private_transport_enabled", False)),
+            label=rc.get("label"),
+            color=rc.get("color"),
+            links=links,
+            notice=str(rc.get("notice") or ""),
         )
         data = request.get("request", {})
         managed = build_managed_worker(
@@ -690,6 +700,43 @@ def _run_celestia_worker() -> int:
             result = managed.worker.resume_approval(ApprovalResume(
                 task_id=str(request["task_id"]), approval_id=str(request["approval_id"]), approved=True,
             ))
+        elif request.get("operation") == "continue_after_transfer":
+            import json as _json
+
+            task_id = str(request["task_id"])
+            events = managed.ledger.list_events(task_id)
+            inputs = [ev.payload for ev in events if ev.type == "worker.input"]
+            task_row = managed.ledger.get_task(task_id)
+            original = inputs[0] if inputs else {"prompt": task_row.title if task_row else "Continue."}
+            session_id = str(original.get("session_id") or "").strip() or None
+            orig_allowed = original.get("allowed_tools")
+            allowed_tools = tuple(str(t) for t in orig_allowed) if orig_allowed is not None else managed.allowed_tools
+            prior = managed.memory.messages(session_id=session_id)
+            original_prompt = str(original.get("prompt", ""))
+            working = prior + [{"role": "user", "content": original_prompt}]
+            for ev in events:
+                if ev.type != "worker.approved_tool_result":
+                    continue
+                payload = ev.payload
+                working.extend([
+                    {"role": "assistant", "content": _json.dumps({
+                        "action": "tool", "tool": payload.get("tool"), "args": payload.get("args", {}),
+                    }, ensure_ascii=False)},
+                    {"role": "user", "content": f"TOOL_RESULT [{payload.get('tool')}]: {payload.get('result', '')}\nContinue. Reply with JSON only."},
+                ])
+            answer = managed.orchestrator.execute_turn(
+                working,
+                allowed_tools=allowed_tools,
+                task_id=task_id,
+                stop_on_approval=True,
+            )
+            result = managed.worker._finish_turn(
+                task_id,
+                answer,
+                {"approval_id": str(request.get("approval_id") or "")},
+                user_prompt=original_prompt,
+                session_id=session_id,
+            )
         else:
             raise ValueError("unknown worker operation")
         print(__import__("json").dumps({"state": result.state, "message": result.message}, ensure_ascii=False), flush=True)

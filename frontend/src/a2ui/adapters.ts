@@ -5,7 +5,9 @@ import type { A2uiSurface } from "./types";
 export const PAIMON_A2UI_CATALOG_ID = "https://paimon.local/a2ui/v1/core";
 
 export function approvalToA2uiSurface(item: ApprovalItem): A2uiSurface {
-  const argsJson = JSON.stringify(item.args ?? {}, null, 2);
+  const isCrossRealmTransfer = item.tool === "cross_realm_transfer";
+  const argsObj = item.args ?? {};
+  const argsJson = JSON.stringify(argsObj, null, 2);
   const parsedExpiry = item.expires_at ? Date.parse(String(item.expires_at)) : Number.NaN;
   const isExpired = Boolean(item.expired) || (Number.isFinite(parsedExpiry) && parsedExpiry <= Date.now());
   const expiresLabel = item.expires_at
@@ -14,6 +16,14 @@ export function approvalToA2uiSurface(item: ApprovalItem): A2uiSurface {
       : `Expires ${formatTime(item.expires_at)}`
     : "";
   const actionIds = isExpired ? ["btn-dismiss"] : ["btn-approve", "btn-reject"];
+  const sourceRealm = String(argsObj.source_realm || "").trim();
+  const targetRealm = String(argsObj.target_realm || "").trim();
+  const transferPreview = String(argsObj.preview || "").trim();
+  const badgeText = isExpired
+    ? "Approval Expired"
+    : isCrossRealmTransfer
+      ? `Cross-Realm Transfer${sourceRealm && targetRealm ? ` (${sourceRealm} -> ${targetRealm})` : ""}`
+      : "Approval Required";
 
   return {
     surfaceId: `approval:${item.approval_id}`,
@@ -21,10 +31,10 @@ export function approvalToA2uiSurface(item: ApprovalItem): A2uiSurface {
     dataModel: {
       approval_id: item.approval_id,
       task_id: item.task_id || "",
-      tool: item.tool,
+      tool: isCrossRealmTransfer ? "office -> personal import" : item.tool,
       risk: item.risk || "approval_required",
       summary: item.summary || `${item.tool} needs approval`,
-      args: argsJson,
+      args: isCrossRealmTransfer && transferPreview ? transferPreview : argsJson,
       expires: expiresLabel,
     },
     components: [
@@ -33,8 +43,8 @@ export function approvalToA2uiSurface(item: ApprovalItem): A2uiSurface {
       {
         id: "badge",
         type: "Badge",
-        text: isExpired ? "Approval Expired" : "Approval Required",
-        tone: isExpired ? "danger" : "warn",
+        text: badgeText,
+        tone: isExpired ? "danger" : isCrossRealmTransfer ? "accent" : "warn",
       },
       { id: "tool-label", type: "Text", text: "@/tool", variant: "mono" },
       { id: "summary", type: "Text", text: "@/summary", variant: "title" },
@@ -58,7 +68,7 @@ export function approvalToA2uiSurface(item: ApprovalItem): A2uiSurface {
             {
               id: "btn-approve",
               type: "Button" as const,
-              label: "Approve",
+              label: isCrossRealmTransfer ? "Approve Transfer" : "Approve",
               variant: "primary" as const,
               action: {
                 name: "approval.decide",
@@ -68,7 +78,7 @@ export function approvalToA2uiSurface(item: ApprovalItem): A2uiSurface {
             {
               id: "btn-reject",
               type: "Button" as const,
-              label: "Reject",
+              label: isCrossRealmTransfer ? "Discard Transfer" : "Reject",
               variant: "danger" as const,
               action: {
                 name: "approval.decide",

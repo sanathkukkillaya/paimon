@@ -24,6 +24,7 @@ from celestia.reminders import (
 from celestia.tokens import FilePairingCodeStore, FileTokenStore
 from celestia.worker import ApprovalResume, WorkerRequest, WorkerResult
 from core import skills as core_skills
+from core.cross_realm import CrossRealmCoordinator
 from core.skill_proposals import SkillProposalStore, VALID_PROPOSAL_STATUSES
 from core.worker_adapter import PaimonWorkerAdapter
 
@@ -57,6 +58,7 @@ class LocalPaimonApi:
         *,
         token_store: FileTokenStore | None = None,
         pairing_store: FilePairingCodeStore | None = None,
+        coordinator: CrossRealmCoordinator | None = None,
     ):
         clean_token = str(token or "").strip()
         if token_store is None and not clean_token:
@@ -68,6 +70,9 @@ class LocalPaimonApi:
         self.pairing_store = (
             pairing_store if pairing_store is not None else self._default_pairing_store(worker, self.realm_config, self.token_store)
         )
+        self.coordinator = coordinator or getattr(worker, "coordinator", None)
+        if self.coordinator is None:
+            self.coordinator = self._default_coordinator(worker, self.realm_config)
 
     @staticmethod
     def _default_token_store(worker: PaimonWorkerAdapter, realm_config) -> FileTokenStore | None:
@@ -79,6 +84,15 @@ class LocalPaimonApi:
         if realm_config is not None and getattr(realm_config, "data_dir", None) is not None:
             return FileTokenStore(Path(realm_config.data_dir) / "tokens.json")
         return None
+
+    @staticmethod
+    def _default_coordinator(worker: PaimonWorkerAdapter, realm_config) -> CrossRealmCoordinator | None:
+        realm = realm_config or getattr(getattr(worker, "config", None), "realm", None)
+        if realm is None:
+            return None
+        ledger = getattr(worker, "ledger", None) or getattr(getattr(worker, "orchestrator", None), "ledger", None)
+        data_dir = Path(ledger.path).parent if ledger is not None and getattr(ledger, "path", None) else realm.data_dir
+        return CrossRealmCoordinator.from_realm_config(realm, data_dir=data_dir)
 
     @staticmethod
     def _default_pairing_store(
@@ -160,7 +174,13 @@ class LocalPaimonApi:
                     "reminders": self._reminders_list((REMINDER_PENDING, REMINDER_TRIGGERED)),
                     "facts": self._facts_list(),
                     "messages": self._conversation_list(active_session),
+                    "cross_realm": self._cross_realm_state(),
                 })
+            if method == "GET" and parts == ["cross-realm", "realms"]:
+                probe = str((query.get("probe") or ["0"])[0]).strip().lower() in {"1", "true", "yes"}
+                return ApiResponse(200, self._cross_realm_peers(probe=probe))
+            if method == "GET" and parts == ["cross-realm", "transfers"]:
+                return self._list_cross_realm_transfers(query)
             if method == "GET" and parts == ["sessions"]:
                 return ApiResponse(200, {"sessions": self._sessions_list()})
             if method == "POST" and parts == ["sessions"]:
@@ -353,24 +373,97 @@ class LocalPaimonApi:
             mapping[tid] = sid
         return mapping
 
+    def _task_attribution(self) -> dict[str, dict]:
+        ledger = getattr(self.worker, "ledger", None)
+        if ledger is None:
+            ledger = getattr(getattr(self.worker, "orchestrator", None), "ledger", None)
+        if ledger is None:
+            return {}
+        info: dict[str, dict] = {}
+        if hasattr(ledger, "list_events_by_type"):
+            for event in ledger.list_events_by_type("cross_realm.delegated"):
+                tid = str(event.task_id or "").strip()
+                if not tid:
+                    continue
+                payload = event.payload or {}
+                entry = info.setdefault(tid, {})
+                entry["executing_realm"] = str(payload.get("executing_realm") or "")
+                entry["executing_label"] = str(payload.get("peer_label") or entry["executing_realm"])
+                entry["cross_realm"] = True
+            for event in ledger.list_events_by_type("cross_realm.remote_outcome"):
+                tid = str(event.task_id or "").strip()
+                if not tid:
+                    continue
+                payload = event.payload or {}
+                entry = info.setdefault(tid, {})
+                entry["executing_realm"] = str(payload.get("executing_realm") or entry.get("executing_realm") or "")
+                entry["remote_task_id"] = str(payload.get("remote_task_id") or "")
+                entry["cross_realm"] = True
+            return info
+        return info
+
+    def _cross_realm_peers(self, *, probe: bool = False) -> dict:
+        if self.coordinator is None:
+            return {
+                "home_realm": self._realm_name(),
+                "home_label": self._realm_name(),
+                "home_color": "#1f5fbf",
+                "coordinator_enabled": False,
+                "peers": [],
+            }
+        return self.coordinator.list_realms_payload(probe=probe)
+
+    def _cross_realm_transfers_list(self, status_filter: str | None) -> list[dict]:
+        if self.coordinator is None or self.coordinator.transfer_store is None:
+            return []
+        return [item.to_public_dict() for item in self.coordinator.transfer_store.list(status=status_filter)]
+
+    def _cross_realm_state(self) -> dict:
+        summary = self._cross_realm_peers(probe=False)
+        summary["pending_transfers"] = self._cross_realm_transfers_list("pending")
+        return summary
+
+    def _list_cross_realm_transfers(self, query: dict[str, list[str]]) -> ApiResponse:
+        from celestia.cross_realm import VALID_TRANSFER_STATUSES
+
+        status_values = query.get("status")
+        status_filter: str | None = "pending"
+        if status_values:
+            raw_status = str(status_values[0] or "").strip().lower()
+            if raw_status == "all":
+                status_filter = None
+            elif raw_status in VALID_TRANSFER_STATUSES:
+                status_filter = raw_status
+            else:
+                raise ValueError(f"status must be one of: {', '.join(sorted(VALID_TRANSFER_STATUSES))}, all")
+        return ApiResponse(200, {"transfers": self._cross_realm_transfers_list(status_filter)})
+
     def _tasks_list(self) -> list[dict]:
         ledger = getattr(self.worker, "ledger", None)
         if ledger is None:
             ledger = getattr(getattr(self.worker, "orchestrator", None), "ledger", None)
         tasks = ledger.list_tasks() if ledger is not None else []
         session_ids = self._task_session_ids()
-        return [
-            {
+        attributions = self._task_attribution()
+        rows: list[dict] = []
+        for task in tasks:
+            attr = attributions.get(task.id) or {}
+            executing_realm = attr.get("executing_realm") or task.realm
+            row = {
                 "task_id": task.id,
                 "title": task.title,
                 "realm": task.realm,
+                "executing_realm": executing_realm,
+                "executing_label": attr.get("executing_label") or executing_realm,
+                "cross_realm": bool(attr.get("cross_realm", False)),
+                "remote_task_id": attr.get("remote_task_id"),
                 "state": task.state,
                 "session_id": session_ids.get(task.id),
                 "created_at": task.created_at,
                 "updated_at": task.updated_at,
             }
-            for task in tasks
-        ]
+            rows.append(row)
+        return rows
 
     def _pending_approvals_list(self) -> list[dict]:
         store = getattr(self.worker, "approvals", None)
@@ -680,6 +773,10 @@ class LocalPaimonApi:
                 raise ValueError("allowed_tools must be a list of strings")
             allowed_tools = tuple(allowed_tools)
         metadata = dict(data.get("metadata") or {})
+        if data.get("target_realm") is not None and "target_realm" not in metadata:
+            metadata["target_realm"] = data.get("target_realm")
+        if data.get("auto_route") is not None and "auto_route" not in metadata:
+            metadata["auto_route"] = bool(data.get("auto_route"))
         session_id = data.get("session_id") or metadata.get("session_id")
         if session_id is not None:
             sid = str(session_id).strip()
@@ -693,13 +790,21 @@ class LocalPaimonApi:
             WorkerRequest(
                 task_id=task_id,
                 prompt=prompt,
-                realm=str(data.get("realm", "personal")),
+                realm=str(data.get("realm") or self._realm_name()),
                 idempotency_key=data.get("idempotency_key"),
                 allowed_tools=allowed_tools,
                 metadata=metadata,
             )
         )
-        return ApiResponse(200, {"task": self._result_dict(result)})
+        payload = {"task": self._result_dict(result)}
+        attr = self._task_attribution().get(task_id)
+        if attr:
+            payload["task"]["executing_realm"] = attr.get("executing_realm") or payload["task"].get("realm")
+            payload["task"]["executing_label"] = attr.get("executing_label")
+            payload["task"]["cross_realm"] = True
+            if attr.get("remote_task_id"):
+                payload["task"]["remote_task_id"] = attr.get("remote_task_id")
+        return ApiResponse(200, payload)
 
     def _list_fact_proposals(self, query: dict[str, list[str]]) -> ApiResponse:
         status_values = query.get("status")
@@ -863,7 +968,15 @@ class LocalPaimonApi:
         if not isinstance(approved, bool):
             raise ValueError("approved must be a boolean")
         result = self.worker.resume_approval(ApprovalResume(task_id=task_id, approval_id=approval_id, approved=approved))
-        return ApiResponse(200, {"task": self._result_dict(result)})
+        payload = {"task": self._result_dict(result)}
+        attr = self._task_attribution().get(task_id)
+        if attr:
+            payload["task"]["executing_realm"] = attr.get("executing_realm") or payload["task"].get("realm")
+            payload["task"]["executing_label"] = attr.get("executing_label")
+            payload["task"]["cross_realm"] = True
+            if attr.get("remote_task_id"):
+                payload["task"]["remote_task_id"] = attr.get("remote_task_id")
+        return ApiResponse(200, payload)
 
     @staticmethod
     def _result_dict(result: WorkerResult) -> dict:

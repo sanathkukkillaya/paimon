@@ -19,6 +19,7 @@ REALM_CONFIG_KEYS = frozenset({
     "PAIMON_APPROVAL_EXPIRY_SECONDS",
     "PAIMON_REALM_LABEL", "PAIMON_REALM_COLOR", "PAIMON_REALM_LINKS", "PAIMON_REALM_NOTICE",
     "PAIMON_ALLOWED_ORIGINS", "ALLOWED_ORIGINS",
+    "PAIMON_PEER_TOKENS", "PAIMON_CROSS_REALM_ENABLED", "PAIMON_HOME_REALM",
     "PAIMON_ENV_FILE",
 })
 
@@ -27,6 +28,8 @@ def clear_realm_settings(environment: dict[str, str]) -> dict[str, str]:
     """Copy an environment while removing values owned by a realm env file."""
     clean = dict(environment)
     for key in REALM_CONFIG_KEYS:
+        clean.pop(key, None)
+    for key in [k for k in clean if str(k).upper().startswith("PAIMON_PEER_TOKEN_")]:
         clean.pop(key, None)
     return clean
 

@@ -80,10 +80,51 @@ export interface TaskItem {
   task_id: string;
   title: string;
   realm: string;
+  executing_realm?: string;
+  executing_label?: string;
+  cross_realm?: boolean;
+  remote_task_id?: string | null;
   state: "open" | "running" | "waiting_approval" | "complete" | "failed" | "canceled" | "needs_attention" | string;
   session_id?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PeerRealmStatus {
+  name: string;
+  label: string;
+  color: string;
+  url: string;
+  notice?: string;
+  has_token: boolean;
+  require_transfer_approval: boolean;
+  reachable?: boolean;
+  status_detail?: string;
+}
+
+export interface CrossRealmTransferItem {
+  id: string;
+  approval_id: string;
+  task_id: string;
+  session_id?: string | null;
+  source_realm: string;
+  target_realm: string;
+  remote_task_id: string;
+  transfer_kind: string;
+  summary: string;
+  preview: string;
+  status: string;
+  created_at: string;
+  decided_at?: string | null;
+}
+
+export interface CrossRealmState {
+  home_realm: string;
+  home_label: string;
+  home_color: string;
+  coordinator_enabled: boolean;
+  peers: PeerRealmStatus[];
+  pending_transfers: CrossRealmTransferItem[];
 }
 
 export interface TaskEvent {
@@ -194,4 +235,5 @@ export interface PaimonState {
   reminders: ReminderItem[];
   facts: string[];
   messages: ChatMessage[];
+  cross_realm?: CrossRealmState;
 }

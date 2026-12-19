@@ -22,6 +22,7 @@ from celestia.worker import (
     WorkerRequest,
     WorkerResult,
 )
+from core.cross_realm import CrossRealmCoordinator
 from core.memory import Memory
 from core.realm_launcher import RealmHostConfig, validate_realm_hosts
 from core.realm_environment import clear_realm_settings
@@ -37,6 +38,10 @@ def build_realm_environment(config: RealmHostConfig, base: dict[str, str] | None
         "PAIMON_DATA_DIR": str(Path(config.realm.data_dir).resolve()),
         "PAIMON_SKILLS_DIR": str(Path(config.realm.skills_dir).resolve()),
     })
+    if config.peer_tokens:
+        env["PAIMON_PEER_TOKENS"] = ";".join(f"{name}={tok}" for name, tok in config.peer_tokens)
+    if config.cross_realm_enabled is not None:
+        env["PAIMON_CROSS_REALM_ENABLED"] = "true" if config.cross_realm_enabled else "false"
     return env
 
 
@@ -59,6 +64,7 @@ class SubprocessPaimonWorkerAdapter:
         python: str | None = None,
         popen_factory=subprocess.Popen,
         communicate_timeout: float | None = None,
+        coordinator: CrossRealmCoordinator | None = None,
     ):
         validate_realm_hosts([config])
         self.config = config
@@ -67,6 +73,18 @@ class SubprocessPaimonWorkerAdapter:
         self.memory = Memory(config.memory_dir)
         self.ledger = FileLedger(config.ledger_path)
         self.approvals = FileApprovalStore(config.approvals_path, ledger=self.ledger)
+        if coordinator is not None:
+            self.coordinator = coordinator
+        else:
+            env_override: dict[str, str] = {}
+            if config.cross_realm_enabled is not None:
+                env_override["PAIMON_CROSS_REALM_ENABLED"] = "true" if config.cross_realm_enabled else "false"
+            self.coordinator = CrossRealmCoordinator.from_realm_config(
+                config.realm,
+                data_dir=config.realm.data_dir,
+                env=env_override if env_override else None,
+                peer_tokens=dict(config.peer_tokens),
+            )
         self._popen_factory = popen_factory
         self._timeout = communicate_timeout
         self._lock = threading.RLock()
@@ -79,6 +97,23 @@ class SubprocessPaimonWorkerAdapter:
     def submit(self, request: WorkerRequest) -> WorkerResult:
         if request.realm != self.config.realm.name:
             return WorkerResult(request.task_id, FAILED, "request realm does not match this worker")
+        metadata = dict(request.metadata or {})
+        target_realm = metadata.get("target_realm")
+        auto_route = bool(metadata.get("auto_route"))
+        if target_realm is not None or auto_route:
+            home_realm = self.coordinator.registry.home_realm
+            if target_realm is None or str(target_realm).strip().lower() != home_realm:
+                with self._lock:
+                    if self._closed:
+                        return WorkerResult(request.task_id, FAILED, "worker is closed")
+                return self.coordinator.handle_delegated_task(
+                    request,
+                    ledger=self.ledger,
+                    approval_store=self.approvals,
+                    target_realm=str(target_realm) if target_realm is not None else None,
+                    allow_auto_detect=auto_route,
+                )
+
         with self._lock:
             if self._closed:
                 return WorkerResult(request.task_id, FAILED, "worker is closed")
@@ -116,6 +151,10 @@ class SubprocessPaimonWorkerAdapter:
                 "pwa_enabled": self.config.realm.pwa_enabled,
                 "token_auth_enabled": self.config.realm.token_auth_enabled,
                 "private_transport_enabled": self.config.realm.private_transport_enabled,
+                "label": self.config.realm.label,
+                "color": self.config.realm.color,
+                "links": [{"name": link.name, "url": link.url} for link in self.config.realm.links],
+                "notice": self.config.realm.notice,
             }, "request": {
                 "task_id": request.task_id,
                 "prompt": request.prompt,
@@ -155,6 +194,43 @@ class SubprocessPaimonWorkerAdapter:
         approval = self.approvals.get(resume.approval_id)
         if approval is None or approval.task_id != resume.task_id:
             return WorkerResult(resume.task_id, FAILED, "approval does not belong to this task")
+        if approval.tool == "cross_realm_transfer":
+            transfer_result = self.coordinator.resolve_transfer_decision(
+                resume,
+                ledger=self.ledger,
+                approval_store=self.approvals,
+                memory=self.memory,
+            )
+            if transfer_result.state != COMPLETE:
+                return transfer_result
+            task_now = self.ledger.get_task(resume.task_id)
+            if task_now is not None and task_now.state == COMPLETE:
+                return transfer_result
+            # Tool-level cross-realm transfer approved: resume the child LLM turn
+            # using the recorded `worker.approved_tool_result` event without touching
+            # the approval record again.
+            self.ledger.set_task_state(resume.task_id, RUNNING, {"approval_id": resume.approval_id})
+            return self._run_child(resume.task_id, {
+                "operation": "continue_after_transfer", "approval_id": resume.approval_id, "task_id": resume.task_id,
+                "realm_config": {
+                    "name": self.config.realm.name,
+                    "env_file": str(Path(self.config.realm.env_file).resolve()),
+                    "data_dir": str(Path(self.config.realm.data_dir).resolve()),
+                    "skills_dir": str(Path(self.config.realm.skills_dir).resolve()),
+                    "memory_dir": str(Path(self.config.memory_dir).resolve()),
+                    "ledger_path": str(Path(self.config.ledger_path).resolve()),
+                    "approvals_path": str(Path(self.config.approvals_path).resolve()),
+                    "allowed_apps_unrestricted": self.config.realm.allowed_apps_unrestricted,
+                    "api_bind_host": self.config.realm.api_bind_host,
+                    "pwa_enabled": self.config.realm.pwa_enabled,
+                    "token_auth_enabled": self.config.realm.token_auth_enabled,
+                    "private_transport_enabled": self.config.realm.private_transport_enabled,
+                    "label": self.config.realm.label,
+                    "color": self.config.realm.color,
+                    "links": [{"name": link.name, "url": link.url} for link in self.config.realm.links],
+                    "notice": self.config.realm.notice,
+                },
+            }, approval_id=resume.approval_id)
         if not resume.approved:
             ok, message = self.approvals.reject(resume.approval_id)
             if not ok:
@@ -215,6 +291,10 @@ class SubprocessPaimonWorkerAdapter:
                 "pwa_enabled": self.config.realm.pwa_enabled,
                 "token_auth_enabled": self.config.realm.token_auth_enabled,
                 "private_transport_enabled": self.config.realm.private_transport_enabled,
+                "label": self.config.realm.label,
+                "color": self.config.realm.color,
+                "links": [{"name": link.name, "url": link.url} for link in self.config.realm.links],
+                "notice": self.config.realm.notice,
             },
         }, approval_id=resume.approval_id)
 

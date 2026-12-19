@@ -36,11 +36,15 @@ class PaimonWorkerAdapter:
         ledger: FileLedger,
         default_allowed_tools: Iterable[str] | None = None,
         skills_dir: str | None = None,
+        coordinator=None,
     ):
         self.orchestrator = orchestrator
         self.ledger = ledger
         self.default_allowed_tools = None if default_allowed_tools is None else tuple(default_allowed_tools)
         self.skills_dir = skills_dir
+        self.coordinator = coordinator or getattr(orchestrator, "coordinator", None)
+        if self.coordinator is not None and getattr(self.orchestrator, "coordinator", None) is None:
+            self.orchestrator.coordinator = self.coordinator
 
     def capabilities(self) -> WorkerCapabilities:
         return WorkerCapabilities(
@@ -54,7 +58,24 @@ class PaimonWorkerAdapter:
     def submit(self, request: WorkerRequest) -> WorkerResult:
         task = self._ensure_task(request)
         allowed_tools = request.allowed_tools if request.allowed_tools is not None else self.default_allowed_tools
-        session_id = str((request.metadata or {}).get("session_id") or "").strip() or None
+        metadata = dict(request.metadata or {})
+        target_realm = metadata.get("target_realm")
+        auto_route = bool(metadata.get("auto_route"))
+        if self.coordinator is not None and (target_realm is not None or auto_route):
+            home_realm = self.coordinator.registry.home_realm
+            if target_realm is None or str(target_realm).strip().lower() != home_realm:
+                store = self.orchestrator.approval_store
+                if store is None:
+                    return WorkerResult(task.id, FAILED, "no approval store configured for cross-realm routing")
+                return self.coordinator.handle_delegated_task(
+                    request,
+                    ledger=self.ledger,
+                    approval_store=store,
+                    target_realm=str(target_realm) if target_realm is not None else None,
+                    allow_auto_detect=auto_route,
+                )
+
+        session_id = str(metadata.get("session_id") or "").strip() or None
         if not any(event.type == "worker.input" for event in self.ledger.list_events(task.id)):
             self.ledger.append_event(task.id, "worker.input", {
                 "prompt": request.prompt,
@@ -120,6 +141,68 @@ class PaimonWorkerAdapter:
         if request is None or request.task_id != resume.task_id:
             return WorkerResult(resume.task_id, FAILED, "approval does not belong to this task")
 
+        if request.tool == "cross_realm_transfer":
+            if self.coordinator is None:
+                return WorkerResult(resume.task_id, FAILED, "no cross-realm coordinator configured")
+            transfer_result = self.coordinator.resolve_transfer_decision(
+                resume,
+                ledger=self.ledger,
+                approval_store=store,
+                memory=self.orchestrator.memory,
+            )
+            if transfer_result.state != COMPLETE:
+                return transfer_result
+            # session_result already completed the delegated task; tool_result resumes the LLM turn.
+            task_now = self.ledger.get_task(resume.task_id)
+            if task_now is not None and task_now.state == COMPLETE:
+                return transfer_result
+            self.ledger.set_task_state(resume.task_id, RUNNING, {"approval_id": resume.approval_id})
+            events_after = self.ledger.list_events(resume.task_id)
+            inputs_after = [event.payload for event in events_after if event.type == "worker.input"]
+            original_after = inputs_after[0] if inputs_after else {"prompt": task_now.title if task_now else "Continue."}
+            session_id = str(original_after.get("session_id") or "").strip() or None
+            allowed_after = original_after.get("allowed_tools")
+            orig_allowed = tuple(str(t) for t in allowed_after) if allowed_after is not None else None
+            const_allowed = self.orchestrator.tool_policy.allowed_tools
+            if orig_allowed is None:
+                resumed_tools = None if const_allowed is None else tuple(sorted(const_allowed))
+            elif const_allowed is None:
+                resumed_tools = orig_allowed
+            else:
+                const_set = set(const_allowed)
+                resumed_tools = tuple(t for t in orig_allowed if t in const_set)
+            prior = self.orchestrator.memory.messages(session_id=session_id) if self.orchestrator.memory is not None else []
+            original_prompt = str(original_after.get("prompt", ""))
+            working = prior + [{"role": "user", "content": original_prompt}]
+            for event in events_after:
+                if event.type != "worker.approved_tool_result":
+                    continue
+                payload = event.payload
+                working.extend([
+                    {"role": "assistant", "content": json.dumps({
+                        "action": "tool", "tool": payload.get("tool"), "args": payload.get("args", {}),
+                    }, ensure_ascii=False)},
+                    {"role": "user", "content": f"TOOL_RESULT [{payload.get('tool')}]: {payload.get('result', '')}\nContinue. Reply with JSON only."},
+                ])
+            try:
+                answer = self.orchestrator.execute_turn(
+                    working,
+                    allowed_tools=resumed_tools,
+                    task_id=resume.task_id,
+                    stop_on_approval=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.ledger.append_event(resume.task_id, "worker.failed", {"error": str(exc)})
+                self.ledger.set_task_state(resume.task_id, FAILED, {"error": str(exc)})
+                return WorkerResult(resume.task_id, FAILED, str(exc))
+            return self._finish_turn(
+                resume.task_id,
+                answer,
+                {"approval_id": resume.approval_id},
+                user_prompt=original_prompt,
+                session_id=session_id,
+            )
+
         if not resume.approved:
             ok, message = store.reject(resume.approval_id)
             if not ok:
@@ -180,6 +263,38 @@ class PaimonWorkerAdapter:
             })
             self.ledger.set_task_state(resume.task_id, FAILED, {"approval_id": resume.approval_id})
             return WorkerResult(resume.task_id, FAILED, result)
+
+        # If `ask_realm` ran and staged a cross-realm result from an untrusted/office
+        # peer, gate that incoming payload behind a per-transfer creator approval
+        # before feeding it back to the personal LLM or writing personal memory.
+        if consumed.tool == "ask_realm" and self.coordinator is not None:
+            try:
+                staged = json.loads(result)
+            except (TypeError, json.JSONDecodeError):
+                staged = None
+            if isinstance(staged, dict) and staged.get("cross_realm_staged"):
+                source_realm = str(staged.get("source_realm") or "")
+                source_label = str(staged.get("source_label") or source_realm)
+                remote_task_id = str(staged.get("remote_task_id") or "")
+                payload_text = str(staged.get("message") or "")
+                session_id = str(original.get("session_id") or "").strip() or None
+                transfer, transfer_approval_id = self.coordinator.stage_transfer_approval(
+                    ledger=self.ledger,
+                    approval_store=store,
+                    task_id=resume.task_id,
+                    source_realm=source_realm,
+                    remote_task_id=remote_task_id,
+                    payload=payload_text,
+                    transfer_kind="tool_result",
+                    summary=f"Import result from '{source_label}' ({source_realm}) into '{self.coordinator.registry.home_realm}' turn",
+                    session_id=session_id,
+                )
+                waiting_msg = (
+                    f"WAITING_APPROVAL [{transfer_approval_id}]: {source_label} ({source_realm}) "
+                    f"completed remote task {remote_task_id}. Approve transfer [{transfer.id}] to import "
+                    f"the result into '{self.coordinator.registry.home_realm}'."
+                )
+                return WorkerResult(resume.task_id, WAITING_APPROVAL, waiting_msg)
 
         self.ledger.append_event(resume.task_id, "worker.approved_tool_result", {
             "approval_id": resume.approval_id,

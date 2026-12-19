@@ -125,15 +125,25 @@ export function ActivityView({
                     className="p-4 space-y-2 hover:border-[#494e5a] transition-colors cursor-pointer"
                     onClick={() => toggleDetails(task.task_id)}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <h3 className="text-sm font-medium text-[#e3e5ea] break-words">
-                        {task.title || task.task_id}
-                      </h3>
-                      <Badge tone={stateTone(task.state)}>{task.state.replaceAll("_", " ")}</Badge>
-                    </div>
-                    <p className="text-xs text-[#9aa0aa]">
-                      {task.realm} · {formatTime(task.updated_at)}
-                    </p>
+                      <div className="flex items-start justify-between gap-3">
+                        <h3 className="text-sm font-medium text-[#e3e5ea] break-words">
+                          {task.title || task.task_id}
+                        </h3>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {task.cross_realm && task.executing_realm && (
+                            <Badge tone="warn">
+                              ran in {task.executing_label || task.executing_realm}
+                            </Badge>
+                          )}
+                          <Badge tone={stateTone(task.state)}>{task.state.replaceAll("_", " ")}</Badge>
+                        </div>
+                      </div>
+                      <p className="text-xs text-[#9aa0aa]">
+                        {task.cross_realm && task.executing_realm
+                          ? `home: ${task.realm} -> executed in: ${task.executing_realm}`
+                          : task.realm}{" "}
+                        · {formatTime(task.updated_at)}
+                      </p>
                     {task.state === "running" && (
                       <div className="flex items-center justify-between gap-2 pt-1">
                         <span className="text-xs text-[#79e0c0]">{progress || "Running…"}</span>

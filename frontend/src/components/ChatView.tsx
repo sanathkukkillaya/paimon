@@ -6,11 +6,16 @@ import type { A2uiAction } from "@/a2ui/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MarkdownMessage } from "@/components/MarkdownMessage";
-import type { ApprovalItem, ChatMessage, FactProposal, SkillProposal, TaskItem } from "@/lib/types";
+import type { ApprovalItem, ChatMessage, FactProposal, PeerRealmStatus, SkillProposal, TaskItem } from "@/lib/types";
 
 interface ChatViewProps {
+  realmName: string;
   realmLabel: string;
   realmNotice: string;
+  peerRealms: PeerRealmStatus[];
+  coordinatorEnabled: boolean;
+  targetRealm: string;
+  onChangeTargetRealm: (realm: string) => void;
   messages: ChatMessage[];
   pendingOptimisticPrompt: string | null;
   activeTask: TaskItem | null;
@@ -52,8 +57,13 @@ function CopyButton({ text }: { text: string }) {
 }
 
 export function ChatView({
+  realmName,
   realmLabel,
   realmNotice,
+  peerRealms,
+  coordinatorEnabled,
+  targetRealm,
+  onChangeTargetRealm,
   messages,
   pendingOptimisticPrompt,
   activeTask,
@@ -104,6 +114,8 @@ export function ChatView({
   };
 
   const isRunning = Boolean(activeTask && activeTask.state === "running") || Boolean(pendingOptimisticPrompt);
+  const selectedPeer = peerRealms.find((p) => p.name === targetRealm) || null;
+  const showRouteBar = coordinatorEnabled && peerRealms.length > 0;
 
   return (
     <div className="flex flex-1 flex-col min-h-0">
@@ -233,6 +245,55 @@ export function ChatView({
       {/* Sticky Bottom Composer */}
       <div className="border-t border-[#2b2d34] bg-[#131314]/95 backdrop-blur-sm px-3 sm:px-6 py-3">
         <div className="mx-auto max-w-3xl space-y-2">
+          {showRouteBar && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Target execution realm">
+                <span className="text-[11px] text-[#9aa0aa] mr-1">Run in:</span>
+                <button
+                  type="button"
+                  onClick={() => onChangeTargetRealm(realmName)}
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                    targetRealm === realmName
+                      ? "border-[#79e0c0] bg-[#19332c] text-[#a8e6cf]"
+                      : "border-[#353841] bg-[#1b1c1f] text-[#9aa0aa] hover:text-[#e3e5ea]"
+                  }`}
+                >
+                  {realmLabel} (local)
+                </button>
+                {peerRealms.map((peer) => {
+                  const selected = targetRealm === peer.name;
+                  return (
+                    <button
+                      key={peer.name}
+                      type="button"
+                      disabled={!peer.has_token}
+                      title={
+                        peer.has_token
+                          ? `Delegate prompt to ${peer.label} (${peer.url})`
+                          : `${peer.label} requires a peer token before delegation`
+                      }
+                      onClick={() => onChangeTargetRealm(peer.name)}
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                        !peer.has_token
+                          ? "border-[#2c2f37] bg-[#17181b] text-[#5e6470] cursor-not-allowed"
+                          : selected
+                            ? "border-[#e68a73] bg-[#361d19] text-[#ffd4c9] cursor-pointer"
+                            : "border-[#353841] bg-[#1b1c1f] text-[#c4c7cf] hover:text-[#ffffff] cursor-pointer"
+                      }`}
+                    >
+                      {peer.label}
+                      {!peer.has_token ? " (no token)" : ""}
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedPeer && (
+                <span className="text-[11px] text-[#fde7a3]">
+                  Runs in {selectedPeer.label} · import requires approval
+                </span>
+              )}
+            </div>
+          )}
           {realmNotice && (
             <div className="rounded-xl border border-[#6e5c2b] bg-[#2a2414] px-3 py-1.5 text-[11px] text-[#fde7a3]">
               {realmNotice}
@@ -262,7 +323,11 @@ export function ChatView({
                   handleSubmit();
                 }
               }}
-              placeholder={`Message Paimon (${realmLabel})…`}
+              placeholder={
+                selectedPeer
+                  ? `Ask ${selectedPeer.label} via ${realmLabel}…`
+                  : `Message Paimon (${realmLabel})…`
+              }
               aria-label="Message"
               className="flex-1 resize-none bg-transparent px-2.5 py-2 text-sm text-[#e3e5ea] placeholder:text-[#727782] focus:outline-none max-h-[180px]"
             />

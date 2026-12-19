@@ -18,6 +18,7 @@ from celestia.realm import (
     validate_realm_configs,
 )
 from celestia.tokens import FilePairingCodeStore, FileTokenStore
+from core.cross_realm import CrossRealmCoordinator
 from core.local_api import LocalPaimonApi
 from core.managed_worker import ManagedPaimonWorker, build_managed_worker
 
@@ -34,6 +35,8 @@ class RealmHostConfig:
     api_port: int = 0
     allowed_tools: tuple[str, ...] | None = None
     tokens_path: Path | None = None
+    peer_tokens: tuple[tuple[str, str], ...] = ()
+    cross_realm_enabled: bool | None = None
 
 
 def build_realm_host_config(
@@ -54,6 +57,8 @@ def build_realm_host_config(
     realm_notice: str = "",
     allowed_origins: Iterable[str] | str | None = (),
     allow_empty_bootstrap_token: bool = False,
+    peer_tokens: dict[str, str] | Iterable[tuple[str, str]] | None = None,
+    cross_realm_enabled: bool | None = None,
 ) -> RealmHostConfig:
     root = Path(root)
     name = str(realm_name).strip().lower()
@@ -89,6 +94,20 @@ def build_realm_host_config(
     if not token and not allow_empty_bootstrap_token:
         raise ValueError("api token cannot be empty")
     allowed = None if allowed_tools is None else tuple(str(tool) for tool in allowed_tools)
+    if isinstance(peer_tokens, dict):
+        peer_token_pairs = tuple(
+            (str(k).strip().lower(), str(v).strip())
+            for k, v in sorted(peer_tokens.items())
+            if str(k).strip() and str(v).strip()
+        )
+    elif peer_tokens is not None:
+        peer_token_pairs = tuple(
+            (str(k).strip().lower(), str(v).strip())
+            for k, v in peer_tokens
+            if str(k).strip() and str(v).strip()
+        )
+    else:
+        peer_token_pairs = ()
     return RealmHostConfig(
         root=root,
         realm=realm,
@@ -100,6 +119,8 @@ def build_realm_host_config(
         api_port=int(api_port),
         allowed_tools=allowed,
         tokens_path=data_dir / "tokens.json",
+        peer_tokens=peer_token_pairs,
+        cross_realm_enabled=cross_realm_enabled,
     )
 
 
@@ -119,8 +140,21 @@ def validate_realm_hosts(configs: Iterable[RealmHostConfig]) -> list[RealmHostCo
     return hosts
 
 
+def _coordinator_for_host(config: RealmHostConfig) -> CrossRealmCoordinator:
+    env_override: dict[str, str] = {}
+    if config.cross_realm_enabled is not None:
+        env_override["PAIMON_CROSS_REALM_ENABLED"] = "true" if config.cross_realm_enabled else "false"
+    return CrossRealmCoordinator.from_realm_config(
+        config.realm,
+        data_dir=config.realm.data_dir,
+        env=env_override if env_override else None,
+        peer_tokens=dict(config.peer_tokens),
+    )
+
+
 def build_managed_realm_worker(config: RealmHostConfig, llm=None) -> ManagedPaimonWorker:
     validate_realm_host = validate_realm_hosts([config])[0]
+    coordinator = _coordinator_for_host(validate_realm_host)
     return build_managed_worker(
         memory_dir=validate_realm_host.memory_dir,
         ledger_path=validate_realm_host.ledger_path,
@@ -129,6 +163,7 @@ def build_managed_realm_worker(config: RealmHostConfig, llm=None) -> ManagedPaim
         allowed_tools=validate_realm_host.allowed_tools,
         llm=llm,
         realm_config=validate_realm_host.realm,
+        coordinator=coordinator,
     )
 
 
@@ -140,6 +175,7 @@ def build_local_realm_api(config: RealmHostConfig, llm=None) -> LocalPaimonApi:
         realm_config=config.realm,
         token_store=FileTokenStore(_tokens_path(config)),
         pairing_store=FilePairingCodeStore(_pairing_codes_path(config)),
+        coordinator=managed.coordinator,
     )
 
 
@@ -159,4 +195,5 @@ def build_subprocess_realm_api(config: RealmHostConfig, **options) -> LocalPaimo
         realm_config=config.realm,
         token_store=FileTokenStore(_tokens_path(config)),
         pairing_store=FilePairingCodeStore(_pairing_codes_path(config)),
+        coordinator=getattr(worker, "coordinator", None),
     )

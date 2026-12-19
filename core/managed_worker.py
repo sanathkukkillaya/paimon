@@ -8,6 +8,7 @@ from typing import Iterable
 from celestia.approvals import FileApprovalStore
 from celestia.ledger import FileLedger
 from celestia.realm import RealmConfig, validate_realm_config
+from core.cross_realm import CrossRealmCoordinator
 from core.memory import Memory
 from core.orchestrator import Orchestrator
 from core.worker_adapter import PaimonWorkerAdapter
@@ -22,6 +23,7 @@ class ManagedPaimonWorker:
     approval_store: FileApprovalStore
     realm: RealmConfig
     allowed_tools: tuple[str, ...] | None = None
+    coordinator: CrossRealmCoordinator | None = None
 
 
 def build_managed_worker(
@@ -33,6 +35,7 @@ def build_managed_worker(
     allowed_tools: Iterable[str] | None = None,
     llm=None,
     realm_config: RealmConfig | None = None,
+    coordinator: CrossRealmCoordinator | None = None,
 ) -> ManagedPaimonWorker:
     """Build a managed local Paimon worker from explicit durable paths."""
     memory_dir = Path(memory_dir)
@@ -50,18 +53,24 @@ def build_managed_worker(
     memory = Memory(memory_dir)
     ledger = FileLedger(ledger_path)
     approvals = FileApprovalStore(approvals_path, ledger=ledger)
+    resolved_coordinator = coordinator or CrossRealmCoordinator.from_realm_config(
+        realm_cfg,
+        data_dir=memory_dir.parent if memory_dir.name == "memory" else memory_dir,
+    )
     orchestrator = Orchestrator(
         llm=llm,
         memory=memory,
         allowed_tools=allowed,
         approval_store=approvals,
         ledger=ledger,
+        coordinator=resolved_coordinator,
     )
     worker = PaimonWorkerAdapter(
         orchestrator,
         ledger,
         default_allowed_tools=allowed,
         skills_dir=str(realm_cfg.skills_dir),
+        coordinator=resolved_coordinator,
     )
     return ManagedPaimonWorker(
         worker=worker,
@@ -71,4 +80,5 @@ def build_managed_worker(
         approval_store=approvals,
         realm=realm_cfg,
         allowed_tools=allowed,
+        coordinator=resolved_coordinator,
     )

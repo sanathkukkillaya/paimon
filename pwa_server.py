@@ -372,12 +372,16 @@ def main(argv=None) -> int:
 
     from core.local_server import create_local_server
     from core.realm_launcher import build_realm_host_config, build_subprocess_realm_api
+    from celestia.cross_realm import parse_peer_tokens
     from celestia.realm import parse_allowed_origins, parse_realm_links
 
     allowed_origins_raw = (
         _optional_setting(settings, "PAIMON_ALLOWED_ORIGINS")
         or _optional_setting(settings, "ALLOWED_ORIGINS")
     )
+    peer_tokens = parse_peer_tokens(_optional_setting(settings, "PAIMON_PEER_TOKENS"), env=settings)
+    cross_realm_raw = _optional_setting(settings, "PAIMON_CROSS_REALM_ENABLED")
+    cross_realm_enabled = _enabled(cross_realm_raw) if cross_realm_raw is not None else None
     config = build_realm_host_config(
         root=ROOT,
         realm_name=realm,
@@ -394,6 +398,8 @@ def main(argv=None) -> int:
         realm_notice=_optional_setting(settings, "PAIMON_REALM_NOTICE") or "",
         allowed_origins=parse_allowed_origins(allowed_origins_raw),
         allow_empty_bootstrap_token=has_device_tokens,
+        peer_tokens=peer_tokens,
+        cross_realm_enabled=cross_realm_enabled,
     )
     api = build_subprocess_realm_api(config)
     server = create_local_server(api, host="127.0.0.1", port=port)

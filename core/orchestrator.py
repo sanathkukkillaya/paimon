@@ -19,7 +19,7 @@ from typing import Callable, Iterable
 
 from celestia.approvals import FileApprovalStore
 from celestia.ledger import FileLedger
-from celestia.policy import RiskTier, ToolPolicy
+from celestia.policy import HOST_ONLY_APPROVAL_TOOLS, RiskTier, ToolPolicy
 from tools import REGISTRY
 
 from . import config, persona, skills
@@ -122,6 +122,7 @@ class Orchestrator:
         allowed_tools: Iterable[str] | None = None,
         approval_store: FileApprovalStore | None = None,
         ledger: FileLedger | None = None,
+        coordinator=None,
     ):
         # Claude-lineage compat: Orchestrator(memory) passes a Memory as first arg.
         if llm is not None and memory is None and isinstance(llm, Memory):
@@ -131,19 +132,22 @@ class Orchestrator:
         self.tool_policy = tool_policy or ToolPolicy(allowed_tools)
         self.approval_store = approval_store
         self.ledger = ledger
+        self.coordinator = coordinator
         # Phase 8: discover drop-in skills under skills/.
         try:
             skills.load_skills()
         except Exception:
             pass
-        # Let tools (e.g. remember_fact, workspace, reminders, skill proposals) share this memory instance.
+        # Let tools (e.g. remember_fact, workspace, reminders, skill proposals, cross-realm) share runtime dependencies.
         try:
-            from tools import notes, reminders as reminder_tools, skills as skill_tools, workspace
+            from tools import cross_realm as cross_realm_tools, notes, reminders as reminder_tools, skills as skill_tools, workspace
 
             notes.set_memory(self.memory)
             workspace.set_memory(self.memory)
             reminder_tools.set_memory(self.memory)
             skill_tools.set_memory(self.memory)
+            if self.coordinator is not None:
+                cross_realm_tools.set_coordinator(self.coordinator)
         except Exception:
             pass
 
@@ -153,7 +157,11 @@ class Orchestrator:
 
     def _system_prompt(self, allowed_tools: Iterable[str] | None = None) -> str:
         tool_policy = self._policy_for(allowed_tools)
-        visible_tools = tool_policy.visible_tools(REGISTRY)
+        visible_tools = {
+            name: tool
+            for name, tool in tool_policy.visible_tools(REGISTRY).items()
+            if name not in HOST_ONLY_APPROVAL_TOOLS
+        }
         tools = "\n".join(
             f"- {t.name}({t.args}): {t.description}" for t in visible_tools.values()
         ) or "- (none)"
@@ -179,6 +187,8 @@ class Orchestrator:
         allowed_tools: Iterable[str] | None = None,
         task_id: str | None = None,
     ) -> str:
+        if str(name) in HOST_ONLY_APPROVAL_TOOLS:
+            return f"Tool '{name}' is host-managed and cannot be called directly."
         tool = REGISTRY.get(str(name))
         if tool is None:
             return f"Unknown tool '{name}'. Available: {', '.join(REGISTRY)}"
@@ -187,6 +197,19 @@ class Orchestrator:
             return f"Tool '{name}' is not allowed in this run: {decision.reason}."
         if not isinstance(args, dict):
             return "Tool args must be a JSON object."
+        if str(name) == "ask_realm" and self.coordinator is not None:
+            decision_route = self.coordinator.resolve_route(
+                target_realm=args.get("target_realm"),
+                prompt=str(args.get("prompt") or ""),
+                allow_auto_detect=False,
+            )
+            if decision_route.status in {"ambiguous", "unpaired", "unknown", "forbidden"}:
+                return decision_route.question
+            if decision_route.status == "local":
+                return (
+                    f"'{decision_route.target_realm}' is already the active local realm; "
+                    "answer locally without cross-realm delegation."
+                )
         if self.approval_store is not None and decision.risk == RiskTier.APPROVAL_REQUIRED:
             request = self.approval_store.create_pending(
                 str(name),
@@ -282,6 +305,8 @@ class Orchestrator:
             "complete_reminder": "completing reminder...",
             "dismiss_reminder": "dismissing reminder...",
             "propose_skill": f"proposing candidate skill '{p.get('name', '')}'...",
+            "list_realms": "checking configured realms...",
+            "ask_realm": f"asking '{p.get('target_realm', 'peer')}' realm...",
         }
         return status_map.get(tool_name, f"running tool '{tool_name}'...")
 

@@ -37,6 +37,7 @@ _DEFAULT_RISK_BY_TOOL = {
     "search_workspace": RiskTier.READ_ONLY,
     "read_workspace_file": RiskTier.READ_ONLY,
     "list_reminders": RiskTier.READ_ONLY,
+    "list_realms": RiskTier.READ_ONLY,
     "web_search": RiskTier.APPROVAL_REQUIRED,
     "open_app": RiskTier.APPROVAL_REQUIRED,
     "open_application": RiskTier.APPROVAL_REQUIRED,
@@ -47,7 +48,11 @@ _DEFAULT_RISK_BY_TOOL = {
     "complete_reminder": RiskTier.APPROVAL_REQUIRED,
     "dismiss_reminder": RiskTier.APPROVAL_REQUIRED,
     "propose_skill": RiskTier.APPROVAL_REQUIRED,
+    "ask_realm": RiskTier.APPROVAL_REQUIRED,
+    "cross_realm_transfer": RiskTier.APPROVAL_REQUIRED,
 }
+
+HOST_ONLY_APPROVAL_TOOLS = frozenset({"cross_realm_transfer"})
 
 
 class ToolPolicy:

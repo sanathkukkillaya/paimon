@@ -108,6 +108,7 @@ export function App() {
   const [connectionHint, setConnectionHint] = React.useState("");
 
   const [actionBusy, setActionBusy] = React.useState(false);
+  const [targetRealm, setTargetRealm] = React.useState<string>("personal");
   const [globalError, setGlobalError] = React.useState("");
   const [sessionErrors, setSessionErrors] = React.useState<Record<string, string>>({});
   const [pendingSubmissions, setPendingSubmissions] = React.useState<Record<string, PendingSubmission>>({});
@@ -309,6 +310,7 @@ export function App() {
       setPairCodeResult(null);
       setDevicesError("");
       setConnectionHint("");
+      setTargetRealm(profile.name || "personal");
 
       setRealm({
         realm_id: profile.realmId,
@@ -759,23 +761,30 @@ export function App() {
       [targetSid]: { sessionId: targetSid, taskId, prompt },
     }));
     try {
+      const homeName = realm?.realm || requestRealm.name || "personal";
+      const requestBody: Record<string, unknown> = {
+        task_id: taskId,
+        prompt,
+        realm: homeName,
+        session_id: targetSid,
+      };
+      if (targetRealm && targetRealm !== homeName) {
+        requestBody.target_realm = targetRealm;
+      }
       const result = await apiRequest<{ task: { state: string; message?: string } }>(
         "/tasks",
         token,
         {
           method: "POST",
-          body: JSON.stringify({
-            task_id: taskId,
-            prompt,
-            realm: realm?.realm || requestRealm.name || "personal",
-            session_id: targetSid,
-          }),
+          body: JSON.stringify(requestBody),
         },
         () => handleRealmUnauthorized(requestRealm),
         requestRealm.url,
       );
       if (activeRealmRef.current?.realmId !== requestRealm.realmId) return;
       if (result.task.state === "failed" && result.task.message) {
+        setSessionError(targetSid, result.task.message);
+      } else if (result.task.state === "complete" && targetRealm && targetRealm !== homeName && result.task.message) {
         setSessionError(targetSid, result.task.message);
       }
       await refreshState(activeSessionRef.current ?? targetSid, requestRealm);
@@ -1098,6 +1107,10 @@ export function App() {
   const skillProposals = state.skill_proposals || [];
   const skills = state.skills || [];
   const reminders = state.reminders || [];
+  const crossRealm = state.cross_realm;
+  const peerRealms = crossRealm?.peers || [];
+  const coordinatorEnabled = Boolean(crossRealm?.coordinator_enabled);
+  const homeRealmName = realm?.realm || activeRealm.name || "personal";
   const dueRemindersCount = reminders.filter((r) => r.due).length;
   const pendingReviewProposalsCount = state.proposals.length + skillProposals.length;
   const pendingCount = state.approvals.length + pendingReviewProposalsCount;
@@ -1331,8 +1344,13 @@ export function App() {
         {/* Active View */}
         {activeTab === "chat" && (
           <ChatView
+            realmName={homeRealmName}
             realmLabel={realmLabel}
             realmNotice={realm?.notice || ""}
+            peerRealms={peerRealms}
+            coordinatorEnabled={coordinatorEnabled}
+            targetRealm={targetRealm || homeRealmName}
+            onChangeTargetRealm={setTargetRealm}
             messages={state.messages}
             pendingOptimisticPrompt={currentPending?.prompt || null}
             activeTask={activeTask}
