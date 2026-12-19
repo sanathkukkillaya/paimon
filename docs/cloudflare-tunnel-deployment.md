@@ -94,7 +94,7 @@ Run on the **office desktop** for the office realm:
 .\scripts\start-phone-cloudflared.ps1 -Realm office
 ```
 
-Or with a named tunnel for a stable URL:
+Or with a named tunnel for a stable URL (generates and validates `data\realms\<realm>\cloudflared-named.yml` targeting `http://127.0.0.1:<port>`):
 
 ```powershell
 .\scripts\start-phone-cloudflared-named.ps1 -Realm office `
@@ -116,9 +116,25 @@ or
     -Domain paimon-personal.yourdomain.com
 ```
 
-Each realm gets its own Cloudflare Tunnel URL and its own `PAIMON_API_TOKEN` in `.env.<realm>`.
+See `docs/templates/cloudflared-named-tunnel.yml.template` and `docs/templates/tailscale-serve.md` for templates and checklists, or validate your realm transport config before launching:
 
-The current phone setup uses Cloudflare quick tunnels. The only access gate is the Paimon bearer token; Cloudflare Access is not configured. A quick-tunnel hostname changes whenever `cloudflared` restarts. Update `PAIMON_REALM_LINKS` on both nodes and restart them after a URL changes. The remembered browser token is scoped to the old origin and will not carry over to a new hostname. Treat quick tunnels as temporary/testing endpoints. Named tunnels with owned-domain hostnames or Tailscale Serve are deferred.
+```powershell
+.\venv\Scripts\python.exe .\pwa_server.py transport validate --realm personal --require-stable-links
+```
+
+Each realm gets its own Cloudflare Tunnel URL, its own bootstrap `PAIMON_API_TOKEN` in `.env.<realm>`, and per-device revocable tokens stored as salted SHA-256 hashes in `data/realms/<realm>/tokens.json`:
+
+```powershell
+# Issue a revocable token for a phone (secret printed once; never stored in plaintext)
+.\venv\Scripts\python.exe .\pwa_server.py tokens issue --realm personal --label "Pixel 9" --expires-days 30
+# List or revoke paired devices
+.\venv\Scripts\python.exe .\pwa_server.py tokens list --realm personal
+.\venv\Scripts\python.exe .\pwa_server.py tokens revoke --realm personal --id <device-id>
+```
+
+You can also view, issue, and revoke paired devices in the PWA under **Paired Devices**.
+
+Quick-tunnel `trycloudflare.com` hostnames change whenever `cloudflared` restarts (requiring `PAIMON_REALM_LINKS` updates and origin re-login). For daily-driver phone access, prefer a **Named Cloudflare Tunnel** (`start-phone-cloudflared-named.ps1`) or **Tailscale Serve** (`start-phone-tailscale.ps1`) so the origin stays stable and remembered tokens remain valid until revoked or expired.
 
 ## `.env` realm files (example structure)
 

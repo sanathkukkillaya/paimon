@@ -104,6 +104,35 @@ export interface ReminderItem {
   due?: boolean;
 }
 
+export interface DeviceTokenInfo {
+  id: string;
+  label: string;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+  expired: boolean;
+  revoked: boolean;
+  active: boolean;
+}
+
+export interface DeviceTokensResponse {
+  tokens: DeviceTokenInfo[];
+  auth_kind: "bootstrap" | "device" | string;
+  current_token_id: string | null;
+}
+
+export interface IssuedDeviceTokenResponse {
+  token: string;
+  device: DeviceTokenInfo;
+}
+
+export interface RevokedDeviceTokenResponse {
+  ok: boolean;
+  message: string;
+  device: DeviceTokenInfo;
+}
+
 export interface PaimonState {
   active_session: string | null;
   sessions: SessionSummary[];

@@ -1,0 +1,22 @@
+# Paimon Named Cloudflare Tunnel template (one tunnel per realm)
+# Built-in Paimon HTTP server ALWAYS binds to loopback only (127.0.0.1).
+#
+# Recommended: generate and validate this file per realm instead of editing by hand:
+#   .\venv\Scripts\python.exe .\pwa_server.py transport cloudflare-config `
+#     --realm personal `
+#     --tunnel-name paimon-personal `
+#     --domain paimon-personal.yourdomain.com `
+#     --port 8765 `
+#     --credentials-file C:\Users\<you>\.cloudflared\<tunnel-uuid>.json `
+#     --write
+#
+# That writes a validated config to data\realms\<realm>\cloudflared-named.yml.
+# Start both Paimon and the tunnel with:
+#   .\scripts\start-phone-cloudflared-named.ps1 -Realm personal -TunnelName paimon-personal -Domain paimon-personal.yourdomain.com
+
+tunnel: "paimon-personal"
+credentials-file: "C:\\Users\\<you>\\.cloudflared\\<tunnel-uuid>.json"
+ingress:
+  - hostname: "paimon-personal.yourdomain.com"
+    service: "http://127.0.0.1:8765"
+  - service: http_status:404

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import hmac
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -21,6 +21,7 @@ from celestia.reminders import (
     ReminderStore,
     parse_due_at,
 )
+from celestia.tokens import FileTokenStore
 from celestia.worker import ApprovalResume, WorkerRequest, WorkerResult
 from core import skills as core_skills
 from core.skill_proposals import SkillProposalStore, VALID_PROPOSAL_STATUSES
@@ -28,9 +29,18 @@ from core.worker_adapter import PaimonWorkerAdapter
 
 
 @dataclass(frozen=True)
+class AuthPrincipal:
+    kind: str
+    token_id: str | None = None
+    label: str = ""
+
+
+@dataclass(frozen=True)
 class ApiResponse:
     status: int
     body: dict
+    auth_kind: str | None = field(default=None, repr=False, compare=False)
+    token_id: str | None = field(default=None, repr=False, compare=False)
 
     def to_json(self) -> str:
         return json.dumps(self.body, ensure_ascii=False)
@@ -39,18 +49,47 @@ class ApiResponse:
 class LocalPaimonApi:
     """Token-auth API router for a supplied managed worker."""
 
-    def __init__(self, worker: PaimonWorkerAdapter, token: str, realm_config=None):
-        token = str(token or "").strip()
-        if not token:
+    def __init__(
+        self,
+        worker: PaimonWorkerAdapter,
+        token: str | None = None,
+        realm_config=None,
+        *,
+        token_store: FileTokenStore | None = None,
+    ):
+        clean_token = str(token or "").strip()
+        if token_store is None and not clean_token:
             raise ValueError("local API token cannot be empty")
         self.worker = worker
-        self.token = token
+        self.token = clean_token
         self.realm_config = validate_realm_config(realm_config) if realm_config is not None else None
+        self.token_store = token_store if token_store is not None else self._default_token_store(worker, self.realm_config)
+
+    @staticmethod
+    def _default_token_store(worker: PaimonWorkerAdapter, realm_config) -> FileTokenStore | None:
+        ledger = getattr(worker, "ledger", None)
+        if ledger is None:
+            ledger = getattr(getattr(worker, "orchestrator", None), "ledger", None)
+        if ledger is not None and getattr(ledger, "path", None) is not None:
+            return FileTokenStore(Path(ledger.path).parent / "tokens.json")
+        if realm_config is not None and getattr(realm_config, "data_dir", None) is not None:
+            return FileTokenStore(Path(realm_config.data_dir) / "tokens.json")
+        return None
 
     def handle(self, method: str, path: str, headers: dict | None = None, body: str | bytes = "") -> ApiResponse:
-        if not self._authorized(headers or {}):
+        principal = self._authenticate(headers or {})
+        if principal is None:
             return ApiResponse(401, {"error": "unauthorized"})
 
+        response = self._route(method, path, body, principal)
+        return ApiResponse(
+            status=response.status,
+            body=response.body,
+            auth_kind=principal.kind,
+            token_id=principal.token_id,
+        )
+
+    def _route(self, method: str, path: str, body: str | bytes, principal: AuthPrincipal) -> ApiResponse:
         method = str(method or "").upper()
         parsed = urlparse(str(path or ""))
         parts = [part for part in parsed.path.split("/") if part]
@@ -72,6 +111,12 @@ class LocalPaimonApi:
                     "links": [{"name": str(link.name), "url": str(link.url)} for link in links],
                     "notice": str(getattr(realm, "notice", "") or ""),
                 })
+            if method == "GET" and parts == ["tokens"]:
+                return self._list_tokens(query, principal)
+            if method == "POST" and parts == ["tokens"]:
+                return self._issue_token(self._json_body(body))
+            if method == "POST" and len(parts) == 3 and parts[0] == "tokens" and parts[2] == "revoke":
+                return self._revoke_token(parts[1])
             if method == "GET" and parts == ["state"]:
                 session_id = self._query_session_id(query)
                 sessions = self._sessions_list()
@@ -392,13 +437,76 @@ class LocalPaimonApi:
             rows.append(row)
         return rows
 
-    def _authorized(self, headers: dict) -> bool:
+    def _authenticate(self, headers: dict) -> AuthPrincipal | None:
+        raw_header = None
         for key, value in headers.items():
             if str(key).lower() == "authorization":
-                presented = str(value).strip().encode("utf-8")
-                expected = f"Bearer {self.token}".encode("utf-8")
-                return hmac.compare_digest(presented, expected)
-        return False
+                raw_header = str(value).strip()
+                break
+        if not raw_header or not raw_header.startswith("Bearer "):
+            return None
+        presented_bytes = raw_header.encode("utf-8")
+        bootstrap_match = False
+        if self.token:
+            expected_bytes = f"Bearer {self.token}".encode("utf-8")
+            bootstrap_match = hmac.compare_digest(presented_bytes, expected_bytes)
+        if bootstrap_match:
+            return AuthPrincipal(kind="bootstrap", token_id=None, label="bootstrap-admin")
+        if self.token_store is not None:
+            secret = raw_header[7:]
+            record = self.token_store.verify(secret)
+            if record is not None:
+                return AuthPrincipal(kind="device", token_id=record.id, label=record.label)
+        return None
+
+    def _authorized(self, headers: dict) -> bool:
+        return self._authenticate(headers) is not None
+
+    def _list_tokens(self, query: dict[str, list[str]], principal: AuthPrincipal) -> ApiResponse:
+        if self.token_store is None:
+            return ApiResponse(503, {"error": "token store is unavailable"})
+        status_values = query.get("status")
+        status_filter = str(status_values[0]).strip().lower() if status_values else "all"
+        records = self.token_store.list(status=status_filter)
+        return ApiResponse(200, {
+            "tokens": [record.to_public_dict() for record in records],
+            "auth_kind": principal.kind,
+            "current_token_id": principal.token_id,
+        })
+
+    def _issue_token(self, data: dict) -> ApiResponse:
+        if self.token_store is None:
+            return ApiResponse(503, {"error": "token store is unavailable"})
+        label = str(data.get("label") or "")
+        expiry_seconds = data.get("expiry_seconds")
+        expiry_days = data.get("expiry_days")
+        expires_at = data.get("expires_at")
+        if expiry_seconds is not None and isinstance(expiry_seconds, bool):
+            raise ValueError("expiry_seconds must be a number")
+        if expiry_days is not None and isinstance(expiry_days, bool):
+            raise ValueError("expiry_days must be a number")
+        if expires_at is not None and not isinstance(expires_at, str):
+            raise ValueError("expires_at must be an ISO-8601 timestamp string")
+        issued = self.token_store.issue(
+            label,
+            expiry_seconds=expiry_seconds,
+            expiry_days=expiry_days,
+            expires_at=expires_at,
+        )
+        return ApiResponse(200, {
+            "token": issued.token,
+            "device": issued.record.to_public_dict(),
+        })
+
+    def _revoke_token(self, token_id: str) -> ApiResponse:
+        if self.token_store is None:
+            return ApiResponse(503, {"error": "token store is unavailable"})
+        ok, record, message = self.token_store.revoke(token_id)
+        if record is None:
+            return ApiResponse(404, {"error": message})
+        if not ok:
+            return ApiResponse(409, {"error": message, "device": record.to_public_dict()})
+        return ApiResponse(200, {"ok": True, "message": message, "device": record.to_public_dict()})
 
     @staticmethod
     def _json_body(body: str | bytes) -> dict:

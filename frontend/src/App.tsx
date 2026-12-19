@@ -5,6 +5,7 @@ import { A2uiSurfaceRenderer } from "@/a2ui/SurfaceRenderer";
 import { approvalToA2uiSurface, factProposalToA2uiSurface, skillProposalToA2uiSurface } from "@/a2ui/adapters";
 import { ActivityView } from "@/components/ActivityView";
 import { ChatView, PendingStatusPill } from "@/components/ChatView";
+import { DevicesView } from "@/components/DevicesView";
 import { LoginScreen } from "@/components/LoginScreen";
 import { MemoryView } from "@/components/MemoryView";
 import { RemindersView } from "@/components/RemindersView";
@@ -20,7 +21,15 @@ import {
   persistToken,
   readStoredToken,
 } from "@/lib/api";
-import type { PaimonState, RealmInfo, TaskEvent } from "@/lib/types";
+import type {
+  DeviceTokenInfo,
+  DeviceTokensResponse,
+  IssuedDeviceTokenResponse,
+  PaimonState,
+  RealmInfo,
+  RevokedDeviceTokenResponse,
+  TaskEvent,
+} from "@/lib/types";
 
 const ACTIVE_SESSION_STORAGE_KEY = "paimon-active-session";
 
@@ -69,6 +78,13 @@ export function App() {
   const [sessionErrors, setSessionErrors] = React.useState<Record<string, string>>({});
   const [pendingSubmissions, setPendingSubmissions] = React.useState<Record<string, PendingSubmission>>({});
   const [taskProgress, setTaskProgress] = React.useState<Map<string, string>>(new Map());
+  const [deviceTokens, setDeviceTokens] = React.useState<DeviceTokenInfo[]>([]);
+  const [authKind, setAuthKind] = React.useState<string>("bootstrap");
+  const [currentTokenId, setCurrentTokenId] = React.useState<string | null>(null);
+  const [devicesLoading, setDevicesLoading] = React.useState(false);
+  const [devicesBusy, setDevicesBusy] = React.useState(false);
+  const [devicesError, setDevicesError] = React.useState("");
+  const [issuedDeviceToken, setIssuedDeviceToken] = React.useState<IssuedDeviceTokenResponse | null>(null);
 
   const activeSessionRef = React.useRef<string | null>(activeSessionId);
   activeSessionRef.current = activeSessionId;
@@ -100,6 +116,10 @@ export function App() {
     setPendingSubmissions({});
     setSessionErrors({});
     setGlobalError("");
+    setDeviceTokens([]);
+    setCurrentTokenId(null);
+    setIssuedDeviceToken(null);
+    setDevicesError("");
     setLoginError(message);
   }, []);
 
@@ -177,6 +197,27 @@ export function App() {
     [token, handleUnauthorized, selectSession],
   );
 
+  const refreshDevices = React.useCallback(
+    async (authToken?: string) => {
+      const tok = authToken ?? token;
+      if (!tok) return;
+      setDevicesLoading(true);
+      try {
+        const res = await apiRequest<DeviceTokensResponse>("/tokens", tok, {}, handleUnauthorized);
+        setDeviceTokens(res.tokens || []);
+        setAuthKind(res.auth_kind || "bootstrap");
+        setCurrentTokenId(res.current_token_id ?? null);
+        setDevicesError("");
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) return;
+        setDevicesError(err instanceof Error ? err.message : "Could not load device tokens");
+      } finally {
+        setDevicesLoading(false);
+      }
+    },
+    [token, handleUnauthorized],
+  );
+
   const connect = React.useCallback(
     async (candidateToken: string, remember: boolean, preserveExpiry = false) => {
       setConnecting(true);
@@ -192,6 +233,7 @@ export function App() {
         const meta = document.querySelector('meta[name="theme-color"]');
         if (meta && info.color) meta.setAttribute("content", info.color);
         await refreshState(activeSessionRef.current, candidateToken);
+        await refreshDevices(candidateToken);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Could not connect";
         lock(msg);
@@ -199,7 +241,7 @@ export function App() {
         setConnecting(false);
       }
     },
-    [lock, refreshState],
+    [lock, refreshState, refreshDevices],
   );
 
   React.useEffect(() => {
@@ -541,6 +583,55 @@ export function App() {
     return res.events || [];
   };
 
+  const handleIssueDeviceToken = async (label: string, expiryDays: number | null) => {
+    if (!token || devicesBusy) return;
+    setDevicesBusy(true);
+    setDevicesError("");
+    try {
+      const payload: Record<string, unknown> = { label };
+      if (expiryDays !== null) payload.expiry_days = expiryDays;
+      const res = await apiRequest<IssuedDeviceTokenResponse>(
+        "/tokens",
+        token,
+        { method: "POST", body: JSON.stringify(payload) },
+        handleUnauthorized,
+      );
+      setIssuedDeviceToken(res);
+      await refreshDevices();
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        setDevicesError(err instanceof Error ? err.message : "Could not issue device token");
+      }
+    } finally {
+      setDevicesBusy(false);
+    }
+  };
+
+  const handleRevokeDeviceToken = async (tokenId: string) => {
+    if (!token || devicesBusy) return;
+    setDevicesBusy(true);
+    setDevicesError("");
+    try {
+      await apiRequest<RevokedDeviceTokenResponse>(
+        `/tokens/${encodeURIComponent(tokenId)}/revoke`,
+        token,
+        { method: "POST", body: JSON.stringify({}) },
+        handleUnauthorized,
+      );
+      if (currentTokenId && tokenId === currentTokenId) {
+        lock("Current device token was revoked.");
+        return;
+      }
+      await refreshDevices();
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        setDevicesError(err instanceof Error ? err.message : "Could not revoke device token");
+      }
+    } finally {
+      setDevicesBusy(false);
+    }
+  };
+
   if (!authenticated) {
     return (
       <LoginScreen
@@ -702,7 +793,11 @@ export function App() {
         pendingRemindersCount={reminders.length}
         dueRemindersCount={dueRemindersCount}
         factsCount={state.facts.length}
-        onSelectTab={setActiveTab}
+        activeDevicesCount={deviceTokens.filter((item) => item.active).length}
+        onSelectTab={(tab) => {
+          setActiveTab(tab);
+          if (tab === "devices") refreshDevices();
+        }}
         onNewChat={handleNewChat}
         onSelectSession={handleSelectSession}
         onRenameSession={handleRenameSession}
@@ -736,7 +831,9 @@ export function App() {
                   ? "Memory & Skills"
                   : activeTab === "reminders"
                     ? "Reminders"
-                    : "Approvals & Tasks"}
+                    : activeTab === "devices"
+                      ? "Paired Devices"
+                      : "Approvals & Tasks"}
             </h1>
           </div>
 
@@ -813,6 +910,22 @@ export function App() {
             onCancelTask={handleCancelTask}
             onRefresh={() => refreshState()}
             onLoadTaskEvents={handleLoadTaskEvents}
+          />
+        )}
+
+        {activeTab === "devices" && (
+          <DevicesView
+            tokens={deviceTokens}
+            authKind={authKind}
+            currentTokenId={currentTokenId}
+            loading={devicesLoading}
+            busy={devicesBusy}
+            error={devicesError}
+            issuedToken={issuedDeviceToken}
+            onDismissIssuedToken={() => setIssuedDeviceToken(null)}
+            onIssueToken={handleIssueDeviceToken}
+            onRevokeToken={handleRevokeDeviceToken}
+            onRefresh={() => refreshDevices()}
           />
         )}
       </div>

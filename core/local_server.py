@@ -57,16 +57,31 @@ class _RequestGuard:
             hits.append(now)
             return True
 
-    def audit(self, peer: str, method: str, route: str, status: int) -> None:
+    def audit(
+        self,
+        peer: str,
+        method: str,
+        route: str,
+        status: int,
+        *,
+        auth_kind: str | None = None,
+        token_id: str | None = None,
+    ) -> None:
         if self.audit_path is None:
             return
-        record = {
+        safe_peer = re.sub(r"pmn_[A-Za-z0-9_-]+", "[REDACTED]", str(peer or ""))
+        safe_route = re.sub(r"pmn_[A-Za-z0-9_-]+", "[REDACTED]", str(route or ""))
+        record: dict[str, object] = {
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "peer": peer,
+            "peer": safe_peer,
             "method": method,
-            "route": route,
+            "route": safe_route,
             "status": int(status),
         }
+        if auth_kind in {"bootstrap", "device"}:
+            record["auth"] = auth_kind
+        if token_id:
+            record["token_id"] = str(token_id)
         try:
             self.audit_path.parent.mkdir(parents=True, exist_ok=True)
             with self._lock, self.audit_path.open("a", encoding="utf-8") as stream:
@@ -159,10 +174,19 @@ def make_handler(api: LocalPaimonApi, guard: _RequestGuard | None = None):
             try:
                 if guard is not None:
                     guard.audit(peer, self.command, self._audit_route(api_path), 0)
-                status, payload = dispatch_http(api, self.command, api_path, dict(self.headers), body)
+                response = api.handle(self.command, api_path, dict(self.headers), body)
+                status = response.status
+                payload = response.to_json().encode("utf-8")
                 if guard is not None:
                     try:
-                        guard.audit(peer, self.command, self._audit_route(api_path), status)
+                        guard.audit(
+                            peer,
+                            self.command,
+                            self._audit_route(api_path),
+                            status,
+                            auth_kind=response.auth_kind,
+                            token_id=response.token_id,
+                        )
                     except RuntimeError:
                         pass
             except RuntimeError:

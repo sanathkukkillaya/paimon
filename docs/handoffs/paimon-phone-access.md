@@ -67,9 +67,16 @@ The printed URL has the form `https://<machine>.<tailnet>.ts.net/`. On the phone
 tailscale serve --https=443 off
 ```
 
-To revoke phone access, remove/log out the phone in Tailscale, rotate `PAIMON_API_TOKEN`, restart Paimon PWA, and use **Lock** in the browser tab. Rotating `.env.personal` alone does not update an already running server. If this PC was already using Tailscale Serve for other services, inspect `tailscale serve status` first; do not run `tailscale serve reset`, which would remove unrelated mappings.
+To revoke a single phone without rotating the realm's bootstrap `PAIMON_API_TOKEN` or locking out other devices:
 
-**Transport setup is implemented, but phone installation has not been verified.** Tailscale CLI, tailscaled, HTTPS certificates, MagicDNS, ACLs, private-network reachability, and phone behavior must be checked in the intended tailnet. This PC currently has no Tailscale CLI or other private transport installed.
+```powershell
+.\venv\Scripts\python.exe .\pwa_server.py tokens list --realm personal
+.\venv\Scripts\python.exe .\pwa_server.py tokens revoke --realm personal --id <device-id>
+```
+
+(Or revoke directly in the PWA **Paired Devices** tab, then remove/log out the phone in Tailscale if needed.) Rotating `PAIMON_API_TOKEN` in `.env.<realm>` and restarting `pwa_server.py` revokes the bootstrap token.
+
+**Transport setup and config validation are implemented (`celestia/transport.py`, `docs/templates/tailscale-serve.md`, `docs/templates/cloudflared-named-tunnel.yml.template`), while live phone installation in a user tailnet remains user-environment dependent.** Tailscale CLI, tailscaled, HTTPS certificates, MagicDNS, ACLs, private-network reachability, and phone behavior must be checked in the intended tailnet.
 
 ## Temporary Plain-HTTP LAN Testing
 

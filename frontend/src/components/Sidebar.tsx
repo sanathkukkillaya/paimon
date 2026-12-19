@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   ShieldCheck,
+  Smartphone,
   Trash2,
   X,
 } from "lucide-react";
@@ -18,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import type { RealmInfo, SessionSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export type NavTab = "chat" | "memory" | "reminders" | "activity";
+export type NavTab = "chat" | "memory" | "reminders" | "activity" | "devices";
 
 interface SidebarProps {
   open: boolean;
@@ -33,6 +34,7 @@ interface SidebarProps {
   pendingRemindersCount: number;
   dueRemindersCount: number;
   factsCount: number;
+  activeDevicesCount?: number;
   onSelectTab: (tab: NavTab) => void;
   onNewChat: () => void;
   onSelectSession: (sessionId: string) => void;
@@ -54,6 +56,7 @@ export function Sidebar({
   pendingRemindersCount,
   dueRemindersCount,
   factsCount,
+  activeDevicesCount = 0,
   onSelectTab,
   onNewChat,
   onSelectSession,
@@ -243,6 +246,26 @@ export function Sidebar({
             <span>Approvals & Tasks</span>
           </span>
           {pendingApprovalsCount > 0 && <Badge tone="warn">{pendingApprovalsCount}</Badge>}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onSelectTab("devices");
+            onClose();
+          }}
+          className={cn(
+            "w-full flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer",
+            activeTab === "devices"
+              ? "bg-[#24262b] text-[#ffffff]"
+              : "text-[#9aa0aa] hover:bg-[#202227] hover:text-[#e3e5ea]",
+          )}
+        >
+          <span className="flex items-center gap-2.5">
+            <Smartphone className="h-4 w-4" />
+            <span>Paired Devices</span>
+          </span>
+          {activeDevicesCount > 0 && <span className="text-[11px] text-[#727782]">{activeDevicesCount}</span>}
         </button>
       </nav>
 

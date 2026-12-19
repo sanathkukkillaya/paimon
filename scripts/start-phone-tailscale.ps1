@@ -28,6 +28,7 @@ $ErrorActionPreference = "Stop"
 
 $Root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $EnvFile = Join-Path $Root ".env.$Realm"
+$TokensFile = Join-Path $Root "data\realms\$Realm\tokens.json"
 
 function Set-DotEnvValue {
     param(
@@ -84,17 +85,35 @@ function New-UrlSafeToken {
     return [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
 }
 
+function Test-HasActiveDeviceTokens {
+    param([Parameter(Mandatory = $true)][string]$PythonExe)
+    if (-not (Test-Path -LiteralPath $TokensFile -PathType Leaf)) { return $false }
+    try {
+        $json = & $PythonExe "pwa_server.py" "tokens" "list" "--realm" $Realm "--status" "active" "--json" 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $json) { return $false }
+        $parsed = ($json -join "`n") | ConvertFrom-Json
+        return ($parsed.tokens.Count -gt 0)
+    } catch {
+        return $false
+    }
+}
+
 function Test-PwaReady {
     $token = Get-DotEnvValue -Path $EnvFile -Name "PAIMON_API_TOKEN"
-    if (-not $token) { return $false }
     try {
-        $response = Invoke-WebRequest `
-            -Uri "http://127.0.0.1:$Port/api/realm" `
-            -Headers @{ Authorization = "Bearer $token" } `
+        if ($token) {
+            $response = Invoke-WebRequest `
+                -Uri "http://127.0.0.1:$Port/api/realm" `
+                -Headers @{ Authorization = "Bearer $token" } `
+                -UseBasicParsing -TimeoutSec 2
+            if ($response.StatusCode -ne 200) { return $false }
+            $body = $response.Content | ConvertFrom-Json
+            return ([string]$body.realm -eq $Realm)
+        }
+        $manifestResp = Invoke-WebRequest `
+            -Uri "http://127.0.0.1:$Port/manifest.webmanifest" `
             -UseBasicParsing -TimeoutSec 2
-        if ($response.StatusCode -ne 200) { return $false }
-        $body = $response.Content | ConvertFrom-Json
-        return ([string]$body.realm -eq $Realm)
+        return ($manifestResp.StatusCode -eq 200)
     } catch {
         return $false
     }
@@ -128,11 +147,23 @@ $dnsName = $dnsName.TrimEnd('.')
 if ([string]::IsNullOrWhiteSpace($dnsName)) {
     throw "Tailscale MagicDNS name is unavailable. Enable MagicDNS in Tailscale admin and retry."
 }
-$PhoneUrl = "https://$dnsName/"
+$Python = Join-Path $Root "venv\Scripts\python.exe"
+if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
+    $PythonCommand = Get-Command python -ErrorAction SilentlyContinue
+    if ($null -eq $PythonCommand) { throw "No Paimon venv or Python interpreter found." }
+    $Python = $PythonCommand.Source
+}
 
-if ([string]::IsNullOrWhiteSpace((Get-DotEnvValue -Path $EnvFile -Name "PAIMON_API_TOKEN"))) {
+$tsPlanJson = & $Python "pwa_server.py" "transport" "tailscale-commands" "--realm" $Realm "--domain" $dnsName "--port" ([string]$Port)
+if ($LASTEXITCODE -ne 0) {
+    throw "Tailscale Serve validation failed for '$dnsName'."
+}
+$PhoneUrl = ([string](($tsPlanJson -join "`n") | ConvertFrom-Json).public_url)
+
+$hasBootstrap = -not [string]::IsNullOrWhiteSpace((Get-DotEnvValue -Path $EnvFile -Name "PAIMON_API_TOKEN"))
+if (-not $hasBootstrap -and -not (Test-HasActiveDeviceTokens -PythonExe $Python)) {
     Set-DotEnvValue -Path $EnvFile -Name "PAIMON_API_TOKEN" -Value (New-UrlSafeToken)
-    Write-Output "Generated a random PAIMON_API_TOKEN in $EnvFile; its value was not printed."
+    Write-Output "Generated a bootstrap PAIMON_API_TOKEN in $EnvFile; its value was not printed."
 }
 
 Set-DotEnvValue -Path $EnvFile -Name "PAIMON_PWA_ENABLED" -Value "true"
@@ -150,13 +181,6 @@ if (Test-PwaReady) {
 } elseif ($NoStartPwa) {
     throw "Paimon is not listening. Start pwa_server.py separately or rerun without -NoStartPwa. Tailscale Serve points at port $Port."
 } else {
-    $Python = Join-Path $Root "venv\Scripts\python.exe"
-    if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
-        $PythonCommand = Get-Command python -ErrorAction SilentlyContinue
-        if ($null -eq $PythonCommand) { throw "No Paimon venv or Python interpreter found." }
-        $Python = $PythonCommand.Source
-    }
-
     $LogDir = Join-Path $Root "data\realms\$Realm\logs"
     [System.IO.Directory]::CreateDirectory($LogDir) | Out-Null
     $LogPath = Join-Path $LogDir "pwa-server.log"
@@ -182,7 +206,11 @@ if (Test-PwaReady) {
 }
 
 Write-Output "Private phone URL: $PhoneUrl"
-Write-Output "On your phone, install/open this page over Tailscale and enter PAIMON_API_TOKEN from $EnvFile."
+Write-Output "On your phone, install/open this page over Tailscale and enter a per-device token:"
+Write-Output "  .\venv\Scripts\python.exe .\pwa_server.py tokens issue --realm $Realm --label `"My Phone`""
+Write-Output "(Or pair from the PWA Devices tab using your bootstrap PAIMON_API_TOKEN from $EnvFile.)"
 Write-Output "Do not enable Tailscale Funnel. The token stays in this browser tab; it is not reused from an LLM provider."
 Write-Output "To remove Paimon's root mapping, run: tailscale serve --https=443 off"
-Write-Output "To revoke device access, remove/log out the phone in Tailscale, rotate PAIMON_API_TOKEN in $EnvFile, restart Paimon PWA, and clear this tab's Lock/token."
+Write-Output "To revoke one device without locking out other devices, run:"
+Write-Output "  .\venv\Scripts\python.exe .\pwa_server.py tokens list --realm $Realm"
+Write-Output "  .\venv\Scripts\python.exe .\pwa_server.py tokens revoke --realm $Realm --id <device-id>"

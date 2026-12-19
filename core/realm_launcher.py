@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterable
 
 from celestia.realm import RealmConfig, RealmLink, parse_realm_links, validate_realm_config, validate_realm_configs
+from celestia.tokens import FileTokenStore
 from core.local_api import LocalPaimonApi
 from core.managed_worker import ManagedPaimonWorker, build_managed_worker
 
@@ -25,13 +26,14 @@ class RealmHostConfig:
     api_bind_host: str = "127.0.0.1"
     api_port: int = 0
     allowed_tools: tuple[str, ...] | None = None
+    tokens_path: Path | None = None
 
 
 def build_realm_host_config(
     *,
     root: str | Path,
     realm_name: str,
-    api_token: str,
+    api_token: str = "",
     allowed_tools: Iterable[str] | None = None,
     allowed_apps_unrestricted: bool = False,
     api_bind_host: str = "127.0.0.1",
@@ -43,6 +45,7 @@ def build_realm_host_config(
     realm_color: str | None = None,
     realm_links: Iterable[RealmLink] = (),
     realm_notice: str = "",
+    allow_empty_bootstrap_token: bool = False,
 ) -> RealmHostConfig:
     root = Path(root)
     name = str(realm_name).strip().lower()
@@ -70,7 +73,7 @@ def build_realm_host_config(
     )
     validate_realm_config(realm)
     token = str(api_token or "").strip()
-    if not token:
+    if not token and not allow_empty_bootstrap_token:
         raise ValueError("api token cannot be empty")
     allowed = None if allowed_tools is None else tuple(str(tool) for tool in allowed_tools)
     return RealmHostConfig(
@@ -83,7 +86,14 @@ def build_realm_host_config(
         api_bind_host=api_bind_host,
         api_port=int(api_port),
         allowed_tools=allowed,
+        tokens_path=data_dir / "tokens.json",
     )
+
+
+def _tokens_path(config: RealmHostConfig) -> Path:
+    if config.tokens_path is not None:
+        return Path(config.tokens_path)
+    return Path(config.realm.data_dir) / "tokens.json"
 
 
 def validate_realm_hosts(configs: Iterable[RealmHostConfig]) -> list[RealmHostConfig]:
@@ -107,7 +117,12 @@ def build_managed_realm_worker(config: RealmHostConfig, llm=None) -> ManagedPaim
 
 def build_local_realm_api(config: RealmHostConfig, llm=None) -> LocalPaimonApi:
     managed = build_managed_realm_worker(config, llm=llm)
-    return LocalPaimonApi(managed.worker, token=config.api_token, realm_config=config.realm)
+    return LocalPaimonApi(
+        managed.worker,
+        token=config.api_token,
+        realm_config=config.realm,
+        token_store=FileTokenStore(_tokens_path(config)),
+    )
 
 
 def build_subprocess_realm_worker(config: RealmHostConfig, **options):
@@ -120,4 +135,9 @@ def build_subprocess_realm_worker(config: RealmHostConfig, **options):
 
 def build_subprocess_realm_api(config: RealmHostConfig, **options) -> LocalPaimonApi:
     worker = build_subprocess_realm_worker(config, **options)
-    return LocalPaimonApi(worker, token=config.api_token, realm_config=config.realm)
+    return LocalPaimonApi(
+        worker,
+        token=config.api_token,
+        realm_config=config.realm,
+        token_store=FileTokenStore(_tokens_path(config)),
+    )
