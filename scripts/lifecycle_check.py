@@ -10,6 +10,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import sqlite3
 import sys
 import time
 from dataclasses import dataclass
@@ -119,8 +120,24 @@ class LifecycleCheck:
     def approval_record_status(self, approval_id: str) -> str | None:
         if self.args.approvals_file is None:
             return None
+        target = self.args.approvals_file
+        sqlite_path = target if target.suffix.lower() in {".db", ".sqlite", ".sqlite3"} else target.with_suffix(".db")
+        if target.suffix.lower() in {".db", ".sqlite", ".sqlite3"} or sqlite_path.is_file():
+            if not sqlite_path.is_file():
+                raise RuntimeError(f"could not read approval store: file not found: {sqlite_path}")
+            conn = None
+            try:
+                conn = sqlite3.connect(str(sqlite_path), timeout=5.0)
+                conn.execute("PRAGMA busy_timeout = 5000")
+                row = conn.execute("SELECT status FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+                return str(row[0]) if row else None
+            except sqlite3.Error as exc:
+                raise RuntimeError(f"could not read approval store: {exc}") from exc
+            finally:
+                if conn is not None:
+                    conn.close()
         try:
-            records = json.loads(self.args.approvals_file.read_text(encoding="utf-8"))
+            records = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"could not read approval store: {exc}") from exc
         record = next((row for row in records if row.get("id") == approval_id), None)

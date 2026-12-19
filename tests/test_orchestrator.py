@@ -232,10 +232,9 @@ class OrchestratorTests(unittest.TestCase):
         request = store.create_pending("current_time", {}, orch_risk(), expiry_seconds=60)
         ok, msg = store.approve(request.id)
         self.assertTrue(ok, msg)
-        proposals_path = Path(store.path)
-        records = json.loads(proposals_path.read_text(encoding="utf-8"))
+        records = store._load()
         records[0]["expires_at"] = "2000-01-01T00:00:00+00:00"
-        proposals_path.write_text(json.dumps(records), encoding="utf-8")
+        store._save(records)
 
         ok, _, message = store.consume_approved(request.id, "current_time", {})
 

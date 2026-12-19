@@ -204,6 +204,28 @@ class LifecycleCheckTests(unittest.TestCase):
         self.assertEqual(payload, {"approvals": []})
         self.assertEqual(sleeps, [2.0, 4.0])
 
+    def test_approval_record_status_reads_sqlite_store(self):
+        from celestia.approvals import FileApprovalStore
+        from celestia.policy import RiskTier
+
+        db_path = Path(self.tmp.name) / "approvals.db"
+        store = FileApprovalStore(db_path)
+        req = store.create_pending("web_search", {"query": "sql"}, RiskTier.APPROVAL_REQUIRED)
+        ok, _ = store.approve(req.id)
+        self.assertTrue(ok)
+        ok, _, _ = store.consume_approved(req.id, "web_search", {"query": "sql"})
+        self.assertTrue(ok)
+
+        check_db = self._make_check(approvals_file=db_path)
+        check_json = self._make_check(approvals_file=Path(self.tmp.name) / "approvals.json")
+        try:
+            self.assertEqual(check_db.approval_record_status(req.id), "executed")
+            self.assertEqual(check_json.approval_record_status(req.id), "executed")
+            self.assertIsNone(check_db.approval_record_status("missing-id"))
+        finally:
+            check_db.close()
+            check_json.close()
+
 
 if __name__ == "__main__":
     unittest.main()
