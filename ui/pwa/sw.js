@@ -1,6 +1,7 @@
 "use strict";
-const CACHE = "paimon-shell-v10";
+const CACHE = "paimon-shell-v11";
 const SHELL = ["/", "/assets/app.css", "/assets/app.js", "/manifest.webmanifest", "/icon.svg"];
+const RELAY_API_RE = /^\/r\/[^/]+\/api(?:\/|$)/;
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
@@ -14,7 +15,15 @@ self.addEventListener("activate", (event) => {
 });
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/") ||
+    RELAY_API_RE.test(url.pathname) ||
+    url.pathname.startsWith("/ws/") ||
+    url.pathname === "/healthz"
+  ) {
+    return;
+  }
   event.respondWith(
     fetch(event.request)
       .then((response) => {

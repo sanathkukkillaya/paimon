@@ -421,13 +421,22 @@ export function App() {
           }
         }
 
-        // Option B hint: if the shell is served by a realm origin, pre-fill its URL
+        // Option B / Relay hint: if served by a realm origin or /r/<realm> relay path, pre-fill its URL
         if (typeof window !== "undefined" && window.location.protocol !== "file:") {
           const originUrl = normalizeRealmUrl(window.location.origin);
-          if (originUrl) {
-            const probe = await publicApiRequest<PublicRealmInfo>(originUrl, "/info").catch(() => null);
+          const relayMatch = /^(\/r\/[a-z0-9][a-z0-9_-]*)\/?$/i.exec(window.location.pathname);
+          const candidateUrl = relayMatch
+            ? normalizeRealmUrl(`${window.location.origin}${relayMatch[1]}`)
+            : originUrl;
+          if (candidateUrl) {
+            const probe = await publicApiRequest<PublicRealmInfo>(candidateUrl, "/info").catch(() => null);
             if (!cancelled && probe) {
-              setPairSuggestedUrl(originUrl);
+              setPairSuggestedUrl(candidateUrl);
+            } else if (!cancelled && relayMatch && originUrl && candidateUrl !== originUrl) {
+              const fallbackProbe = await publicApiRequest<PublicRealmInfo>(originUrl, "/info").catch(() => null);
+              if (!cancelled && fallbackProbe) {
+                setPairSuggestedUrl(originUrl);
+              }
             }
           }
         }

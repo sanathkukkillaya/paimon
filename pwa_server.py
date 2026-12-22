@@ -307,6 +307,17 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--realm", default="personal", help="Realm name (default: personal)")
     parser.add_argument("--port", type=int, help="Loopback port; defaults to PAIMON_API_PORT or 8765")
+    relay_group = parser.add_mutually_exclusive_group()
+    relay_group.add_argument(
+        "--relay",
+        action="store_true",
+        help="Connect outbound to the configured PAIMON_RELAY_URL cloud relay.",
+    )
+    relay_group.add_argument(
+        "--no-relay",
+        action="store_true",
+        help="Disable outbound cloud relay even if PAIMON_RELAY_URL/PAIMON_RELAY_ENABLED are set.",
+    )
     parser.add_argument("--install-autostart", action="store_true",
                         help="Explicitly register Windows logon autostart for this realm's PWA server.")
     parser.add_argument("--uninstall-autostart", action="store_true",
@@ -372,8 +383,29 @@ def main(argv=None) -> int:
 
     from core.local_server import create_local_server
     from core.realm_launcher import build_realm_host_config, build_subprocess_realm_api
+    from core.relay_client import RelayClient, RelayConfigError
     from celestia.cross_realm import parse_peer_tokens
     from celestia.realm import parse_allowed_origins, parse_realm_links
+
+    relay_url = _optional_setting(settings, "PAIMON_RELAY_URL")
+    relay_secret = _optional_setting(settings, "PAIMON_RELAY_SECRET")
+    relay_enabled_setting = _optional_setting(settings, "PAIMON_RELAY_ENABLED")
+    if args.no_relay:
+        use_relay = False
+    elif args.relay:
+        use_relay = True
+    elif relay_enabled_setting is not None:
+        use_relay = _enabled(relay_enabled_setting)
+    else:
+        use_relay = bool(relay_url and relay_secret)
+
+    if use_relay and (not relay_url or not relay_secret):
+        print(
+            f"Cloud relay enabled for realm '{realm}', but PAIMON_RELAY_URL and PAIMON_RELAY_SECRET "
+            f"must both be set in {env_file}.",
+            file=sys.stderr,
+        )
+        return 2
 
     allowed_origins_raw = (
         _optional_setting(settings, "PAIMON_ALLOWED_ORIGINS")
@@ -402,15 +434,40 @@ def main(argv=None) -> int:
         cross_realm_enabled=cross_realm_enabled,
     )
     api = build_subprocess_realm_api(config)
+    relay_client: RelayClient | None = None
+    if use_relay:
+        try:
+            relay_client = RelayClient(
+                relay_url=relay_url or "",
+                realm=realm,
+                secret=relay_secret or "",
+                api=api,
+            )
+        except RelayConfigError as exc:
+            api.worker.close()
+            print(f"Invalid cloud relay config: {exc}", file=sys.stderr)
+            return 2
+
     server = create_local_server(api, host="127.0.0.1", port=port)
     print(f"Paimon {realm} PWA: http://127.0.0.1:{port}/")
-    print("For phone access, put a private HTTPS overlay/proxy in front of this loopback listener before connecting from a phone.")
+    if relay_client is not None:
+        relay_public_base = (relay_url or "").rstrip("/")
+        if relay_public_base.startswith("ws://"):
+            relay_public_base = "http://" + relay_public_base[5:]
+        elif relay_public_base.startswith("wss://"):
+            relay_public_base = "https://" + relay_public_base[6:]
+        print(f"Paimon {realm} Cloud Relay: {relay_public_base}/r/{realm}")
+        relay_client.start()
+    else:
+        print("For phone access, put a private HTTPS overlay/proxy in front of this loopback listener before connecting from a phone.")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping Paimon PWA server.")
     finally:
+        if relay_client is not None:
+            relay_client.stop()
         server.server_close()
         api.worker.close()
     return 0
