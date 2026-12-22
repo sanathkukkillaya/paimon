@@ -36,6 +36,7 @@ Merged best-of-breed base combining four prior lineages (Antigravity, Claude, Co
 - Preserve multi-shape tool-call tolerance + `Error:` strings + graceful degradation when
   optional deps (sounddevice/pyttsx3/pystray/faster-whisper/Pillow/psutil) are missing.
 - Windows-safe: no shell invocation for app launching; secrets passed via env, never embedded.
+- **SRM Remedy / Secret-scanning hygiene:** Never commit real secrets, `.env*` files (except `.env.example`), or static high-entropy/base64/token-shaped literals (e.g. `pmn_...`, `gsk_...`, `sk-...`, or static base64 strings like RFC test vectors) even in tests or docs—they trigger SRM Remedy (`Remedy.Prevent`). Always generate test keys, nonces, and tokens dynamically at runtime (e.g. `os.urandom`, `base64.b64encode(...)`, or short non-secret placeholders). If SRM flags a commit, fix and `git commit --amend` immediately before any follow-up commits.
 
 ## Phase status
 
